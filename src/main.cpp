@@ -20,6 +20,7 @@
 /**
  * @brief  OwnVerter Test, derived from FOC Control example
  * https://github.com/owntech-foundation/examples/blob/v1.0.0-rc/OWNVERTER/FOC_hall_sensor/main.cpp
+ * 
  * @author Pierre Haessig  Jan 2025
  * @author Régis Ruelland <regis.ruelland@laas.fr>
  * @author Jean Alinei <jean.alinei@laas.fr>
@@ -30,10 +31,10 @@
 #include "SpinAPI.h"
 #include "TaskAPI.h"
 #include "ShieldAPI.h"
-#include "arm_math_types.h"
-#include "control_factory.h"
+//#include "arm_math_types.h"
+//#include "control_factory.h"
 #include "transform.h"
-#include "trigo.h"
+//#include "trigo.h"
 #include "zephyr/console/console.h"
 
 //--------------SETUP FUNCTIONS DECLARATION-------------------
@@ -44,47 +45,46 @@ void loop_background_task(); // Code to be executed in the background task
 void loop_critical_task();   // Code to be executed in real time in the critical
 void application_task();
 //--------------USER VARIABLES DECLARATIONS-------------------
-#define HALL1 PA7
-#define HALL2 PC6
-#define HALL3 PD2
 
-static const float32_t AC_CURRENT_LIMIT = 3.0;
-static const float32_t DC_CURRENT_LIMIT = 2.0;
-static const float32_t MIN_DC_VOLTAGE = 30.0F; // for control
+// static const float32_t AC_CURRENT_LIMIT = 3.0;
+// static const float32_t DC_CURRENT_LIMIT = 2.0;
+// static const float32_t MIN_DC_VOLTAGE = 30.0F; // for control
 static const float32_t V_HIGH_MIN = 5.0;       // to start the POWER
 static const float32_t Ts = 100.e-6F;
 static const uint32_t control_task_period = (uint32_t)(Ts * 1.e6F);
 
 /* Hall effect sensors */
-static uint8_t HALL1_value;
+/*static uint8_t HALL1_value;
 static uint8_t HALL2_value;
-static uint8_t HALL3_value;
+static uint8_t HALL3_value;*/
 
+/*
 static uint8_t angle_index;
 static float32_t hall_angle;
 static PllAngle pllangle = controlLibFactory.pllAngle(Ts, 10.0F, 0.04F);
 static PllDatas pllDatas;
 static float32_t angle_filtered;
-static float32_t w_meas;
+static float32_t w_meas;*/
 /*
  * one sector for one index value
  * index = H1*2^0 + H2*2^1 + H3*2^2
  */
+/*
 static int16_t sector[] = {-1, 5, 1, 0, 3, 4, 2};
-static float32_t k_angle_offset = 0.0F;
+static float32_t k_angle_offset = 0.0F;*/
 
 /* LEG meas */
 static float32_t meas_data;
 static float32_t I1_low_value;
 static float32_t I2_low_value;
-static float32_t I1_offset;
+/* static float32_t I1_offset;
 static float32_t I2_offset;
 static float32_t tmpI1_offset;
-static float32_t tmpI2_offset;
+static float32_t tmpI2_offset; */
 static const float32_t NB_OFFSET = 2000.0;
 static float32_t V1_low_value;
 static float32_t V2_low_value;
-static float32_t V12_value;
+// static float32_t V12_value;
 
 /* DC meas */
 static float32_t I_high;
@@ -94,49 +94,54 @@ static float32_t V_high;
 static three_phase_t Vabc;
 static three_phase_t duty_abc;
 static three_phase_t Iabc;
-static dqo_t Vdq;
+/*static dqo_t Vdq;
 static dqo_t Idq;
 static dqo_t Idq_ref;
-static float32_t angle_4_control;
+static float32_t angle_4_control; */
 
 /* variables used to get static value for scopemimicry */
-static three_phase_t Iabc_ref;
+// static three_phase_t Iabc_ref;
 static float32_t duty_a, duty_b;
 static float32_t Ia_ref;
 static float32_t Ib_ref;
 static float32_t Va;
-static float32_t Iq_meas;
-static float32_t Iq_ref;
-static float32_t Iq_max;
-static float32_t Vd, Vq;
-static float32_t HALL1_value_f;
-static float32_t HALL2_value_f;
-static float32_t HALL3_value_f;
-static float32_t angle_index_f;
+// static float32_t Iq_meas;
+// static float32_t Iq_ref;
+// static float32_t Iq_max;
+// static float32_t Vd, Vq;
+// static float32_t HALL1_value_f;
+// static float32_t HALL2_value_f;
+// static float32_t HALL3_value_f;
+// static float32_t angle_index_f;
 
 // We make only torque control.
-static float32_t manual_Iq_ref;
+// static float32_t manual_Iq_ref;
 
-static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
+/* static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
 static LowPassFirstOrderFilter w_mes_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
 static float32_t V_high_filtered;
-static float32_t inverse_Vhigh;
+static float32_t inverse_Vhigh; */
 
 /*--- PID ---*/
-static float32_t Kp = 30 * 0.035;
+/* static float32_t Kp = 30 * 0.035;
 static float32_t Ti = 0.002029;
 static float32_t Td = 0.0F;
-static float32_t N = 1.0;
+static float32_t N = 1.0; */
 /* coef 0.4 comes from Va_max =  (α_max - 0.5) * Udc */
-static float32_t lower_bound = -MIN_DC_VOLTAGE * 0.4;
+/* static float32_t lower_bound = -MIN_DC_VOLTAGE * 0.4;
 static float32_t upper_bound = MIN_DC_VOLTAGE * 0.4;
 static Pid pi_d = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);
-static Pid pi_q = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);
+static Pid pi_q = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);*/
 const static uint32_t decimation = 10;
 static uint32_t counter_time;
 float32_t counter_time_f;
-static float32_t w_estimate;
+// static float32_t w_estimate;
 uint8_t received_serial_char;
+
+static float32_t duty_cycle = 0.5; // duty cycle reference
+const float32_t duty_step1 = 0.05; // duty cycle step, fine
+const float32_t duty_step2 = 0.20; // duty cycle step, coarse
+
 enum serial_interface_menu_mode // LIST OF POSSIBLE MODES FOR THE OWNTECH
 				// CONVERTER
 {
@@ -144,29 +149,29 @@ enum serial_interface_menu_mode // LIST OF POSSIBLE MODES FOR THE OWNTECH
 	POWERMODE = 1,
 };
 
-enum control_state_mode {
+/* enum control_state_mode {
 	OFFSET_ST = 0,
 	IDLE_ST = 1,
 	POWER_ST = 2,
 	ERROR_ST = 3
-};
+}; */
 
-enum control_state_mode control_state;
-static float32_t control_state_f;
+/* enum control_state_mode control_state;
+static float32_t control_state_f; */
 
-static uint16_t error_counter;
+// static uint16_t error_counter;
 static bool pwm_enable;
 uint8_t asked_mode = IDLEMODE;
 
 const uint16_t SCOPE_SIZE = 512;
 uint16_t k_app_idx;
-ScopeMimicry scope(SCOPE_SIZE, 12);
+ScopeMimicry scope(SCOPE_SIZE, 6); // 6 channels
 static bool is_downloading;
-static bool memory_print;
+// static bool memory_print;
 
 bool mytrigger()
 {
-	return (control_state == POWER_ST);
+	return (pwm_enable);
 }
 
 void dump_scope_datas(ScopeMimicry &scope) {
@@ -179,14 +184,14 @@ void dump_scope_datas(ScopeMimicry &scope) {
 	printk("end record\n");
 }
 
-void init_filt_and_reg(void)
+/* void init_filt_and_reg(void)
 {
 	pllangle.reset(0.F);
 	vHigh_filter.reset(V_HIGH_MIN);
 	pi_d.reset();
 	pi_q.reset();
 	error_counter = 0;
-}
+} */
 
 /**
  * @brief a periodmeter function which estimate pulsation
@@ -196,7 +201,7 @@ void init_filt_and_reg(void)
  * @param time in [s]
  * @return pulsation (float)
  */
-float32_t pulsation_estimator(int16_t sector, float32_t time)
+/* float32_t pulsation_estimator(int16_t sector, float32_t time)
 {
 	static float32_t w_estimate_intern = 0.0F;
 	static int16_t prev_sector;
@@ -217,24 +222,24 @@ float32_t pulsation_estimator(int16_t sector, float32_t time)
 		prev_time = time;
 	}
 	return w_estimate_intern;
-}
+} */
 
 inline void retrieve_analog_datas()
 {
 	meas_data = shield.sensors.getLatestValue(I1_LOW);
 	if (meas_data != NO_VALUE) {
-		I1_low_value = meas_data + I1_offset;
+		I1_low_value = meas_data /* + I1_offset */;
 	}
 
 	meas_data = shield.sensors.getLatestValue(I2_LOW);
 	if (meas_data != NO_VALUE) {
-		I2_low_value = meas_data + I2_offset;
+		I2_low_value = meas_data /* + I2_offset */;
 	}
 
-	if (control_state == OFFSET_ST && counter_time < NB_OFFSET) {
+	/* if (control_state == OFFSET_ST && counter_time < NB_OFFSET) {
 		tmpI1_offset += I1_low_value;
 		tmpI2_offset += I2_low_value;
-	}
+	} */
 
 	meas_data = shield.sensors.getLatestValue(V_HIGH);
 	if (meas_data != NO_VALUE) {
@@ -257,12 +262,12 @@ inline void retrieve_analog_datas()
 	}
 
 	// Mesure de Vhigh
-	V_high_filtered = vHigh_filter.calculateWithReturn(V_high);
+	// V_high_filtered = vHigh_filter.calculateWithReturn(V_high);
 
-	V12_value = V1_low_value - V2_low_value;
+	// V12_value = V1_low_value - V2_low_value;
 }
 
-inline void get_position_and_speed()
+/* inline void get_position_and_speed()
 {
 	// we build angle index using HALL values.
 	HALL1_value = spin.gpio.readPin(HALL1);
@@ -275,9 +280,9 @@ inline void get_position_and_speed()
 
 	angle_filtered = pllDatas.angle;
 	w_meas = w_mes_filter.calculateWithReturn(pllDatas.w);
-}
+} */
 
-inline void overcurrent_mngt()
+/* inline void overcurrent_mngt()
 {
 	if (I1_low_value > AC_CURRENT_LIMIT || I1_low_value < -AC_CURRENT_LIMIT ||
 	    I2_low_value > AC_CURRENT_LIMIT || I2_low_value < -AC_CURRENT_LIMIT ||
@@ -287,19 +292,19 @@ inline void overcurrent_mngt()
 	if (error_counter > 2) {
 		control_state = ERROR_ST;
 	}
-}
+} */
 
 inline void stop_pwm_and_reset_states_ifnot()
 {
 	if (pwm_enable == true) {
 		shield.power.stop(ALL);
 		// reset filters and pid
-		init_filt_and_reg();
+		//init_filt_and_reg();
 		pwm_enable = false;
 	}
 }
 
-inline void control_torque()
+/* inline void control_torque()
 {
 	angle_4_control = angle_filtered;
 	Idq_ref.q = manual_Iq_ref;
@@ -318,14 +323,17 @@ inline void control_torque()
 	Vdq.q = pi_q.calculateWithReturn(Idq_ref.q, Idq.q);
 	Vdq.o = 0.0F;
 	Vabc = Transform::to_threephase(Vdq, angle_4_control);
-}
+} */
 
 inline void compute_duties()
 {
-	inverse_Vhigh = 1.0 / MIN_DC_VOLTAGE;
+	/* inverse_Vhigh = 1.0 / MIN_DC_VOLTAGE;
 	duty_abc.a = (Vabc.a * inverse_Vhigh + 0.5);
 	duty_abc.b = (Vabc.b * inverse_Vhigh + 0.5);
-	duty_abc.c = (Vabc.c * inverse_Vhigh + 0.5);
+	duty_abc.c = (Vabc.c * inverse_Vhigh + 0.5); */
+	duty_abc.a = duty_cycle;
+	duty_abc.b = duty_cycle;
+	duty_abc.c = duty_cycle;
 }
 
 inline void apply_duties()
@@ -353,19 +361,19 @@ void init_variables()
 	I_high = 0.0F;
 	V_high = 0.0F;
 	/* offset variables */
-	I1_offset = 0.0F;
+	/* I1_offset = 0.0F;
 	I2_offset = 0.0F;
 	tmpI1_offset = 0.0F;
-	tmpI2_offset = 0.0F;
+	tmpI2_offset = 0.0F; */
 	/* state view of the pwm */
 	pwm_enable = false;
 	/* idle or power mode*/
 	asked_mode = IDLEMODE;
 	/* we begin to measure the current offset before all */
-	control_state = OFFSET_ST;
+	//control_state = OFFSET_ST;
 	/* */
-	Iq_max = 2.0;
-	manual_Iq_ref = 0.0F;
+	/* Iq_max = 2.0;
+	manual_Iq_ref = 0.0F; */
 }
 //--------------SETUP FUNCTIONS-------------------------------
 /**
@@ -380,28 +388,22 @@ void setup_routine()
 	shield.power.initBuck(ALL);
 	shield.sensors.enableDefaultOwnverterSensors();
 
-	spin.gpio.configurePin(HALL1, INPUT);
+	/* spin.gpio.configurePin(HALL1, INPUT);
 	spin.gpio.configurePin(HALL2, INPUT);
-	spin.gpio.configurePin(HALL3, INPUT);
+	spin.gpio.configurePin(HALL3, INPUT); */
 
 	// scope configuration
-	scope.connectChannel(V12_value, "V12_value");           /* 0 */
-	scope.connectChannel(Vq, "Vq");                         /* 1 */
-	scope.connectChannel(Vd, "Vd");                         /* 2 */
-	scope.connectChannel(I1_low_value, "I1_low_value");     /* 3 */
-	scope.connectChannel(I2_low_value, "I2_low_value");     /* 4 */
-	scope.connectChannel(I_high, "I_high_value");     	  /* 5 */
-	scope.connectChannel(Iq_meas, "Iq_meas");               /* 6 */
-	scope.connectChannel(angle_filtered, "angle_filtered"); /* 7 */
-	scope.connectChannel(Ib_ref, "Ib_ref");                 /* 8 */
-	scope.connectChannel(hall_angle, "hall_angle");         /* 9 */
-	scope.connectChannel(Ia_ref, "Ia_ref");                 /* 10 */
-	scope.connectChannel(control_state_f, "control_state"); /* 11 */
+	scope.connectChannel(V1_low_value, "V1_low");           /* 0 */
+	scope.connectChannel(V2_low_value, "V2_low");                         /* 1 */
+	scope.connectChannel(I1_low_value, "I1_low_value");     /* 2 */
+	scope.connectChannel(I2_low_value, "I2_low_value");     /* 3 */
+	scope.connectChannel(V_high, "V_high");     	  /* 4 */
+    scope.connectChannel(I_high, "I_high_value");     	  /* 5 */
 	scope.set_trigger(&mytrigger);
 	scope.set_delay(0.0);
 	scope.start();
 	/* Initialize values */
-	init_filt_and_reg();
+	//init_filt_and_reg();
 	init_variables();
 	spin.led.turnOn();
 	// Declare tasks
@@ -420,29 +422,31 @@ void loop_background_task()
 	received_serial_char = console_getchar();
 	switch (received_serial_char) {
 	case 'h':
-		printk("help");
+		printk("help\n");
 		break;
 	case 'p':
-		printk("power asked");
+		printk("power asked\n");
 		asked_mode = POWERMODE;
 		scope.start();
 		break;
 	case 'i':
-		printk("idle asked");
+		printk("idle asked\n");
 		asked_mode = IDLEMODE;
 		break;
 	case 'r':
 		is_downloading = true;
 	case 'u':
-		manual_Iq_ref += 0.1;
-		break;
-	case 'd':
-		manual_Iq_ref -= 0.1F;
-		break;
-	case 'm':
-		/* to print scope datas in ownplot as possible */
-		memory_print = !memory_print;
-		break;
+        duty_cycle += duty_step1; // fine step
+        break;
+    case 'j':
+        duty_cycle -= duty_step1; // fine step
+        break;
+    case 'd':
+        duty_cycle += duty_step2; // coarse step
+        break;
+    case 'c':
+        duty_cycle -= duty_step2; // coarse step
+        break;
 	case 'q':
 		/* relaunch scope acquisition */
 		scope.start();
@@ -452,19 +456,20 @@ void loop_background_task()
 
 void application_task()
 {
-	if (!memory_print) {
-		printk("%7.2f", V_high);
-		printk("%7.2f:", k_angle_offset);
-		printk("%7.2f:", Iq_max);
-		printk("%7.2f:", manual_Iq_ref);
-		printk("%7.2f:", I1_offset);
-		printk("%7d\n", control_state);
-	} else {
+	/* if (!memory_print) { */
+		printk("%.2f|", duty_cycle);
+        printk("%7.2f:", I1_low_value);
+        printk("%7.2f|", V1_low_value);
+        printk("%7.2f:", I2_low_value);
+        printk("%7.2f|", V2_low_value);
+        printk("%7.2f:", I_high);
+        printk("%7.2f\n", V_high);
+	/* } else { */
 		/* If memory_print is true then we plot scope datas in an infinite loop
 		 * This can be used with ownplot if you have not python script installed to
 		 * plot downloaded data using dump_scope_datas().
 		* */
-		k_app_idx = (k_app_idx + 1) % SCOPE_SIZE;
+		/* k_app_idx = (k_app_idx + 1) % SCOPE_SIZE;
 		printk("%.2f:", scope.get_channel_value(k_app_idx, 0));
 		printk("%.2f:", scope.get_channel_value(k_app_idx, 1));
 		printk("%.2f:", scope.get_channel_value(k_app_idx, 2));
@@ -476,13 +481,13 @@ void application_task()
 		printk("%.2f:", scope.get_channel_value(k_app_idx, 8));
 		printk("%.2f:", scope.get_channel_value(k_app_idx, 9));
 		printk("\n");
-	}
+	} */
 
 	if (is_downloading) {
 		dump_scope_datas(scope);
 		is_downloading = false;
 	}
-	switch (control_state) {
+	/* switch (control_state) {
 	case OFFSET_ST:
 		if (counter_time > (uint32_t)NB_OFFSET) {
 			spin.led.turnOff();
@@ -510,6 +515,15 @@ void application_task()
 			control_state = IDLE_ST;
 		}
 		break;
+	} */
+
+	if (asked_mode == IDLEMODE)
+    {
+        spin.led.turnOff();
+    }
+	else if (asked_mode == POWERMODE)
+    {
+        spin.led.turnOn();
 	}
 
 	task.suspendBackgroundMs(250);
@@ -521,22 +535,16 @@ void loop_critical_task()
 
 	retrieve_analog_datas();
 
-	get_position_and_speed();
+	// get_position_and_speed();
 
-	overcurrent_mngt();
+	// overcurrent_mngt();
 
-	switch (control_state) {
-	case OFFSET_ST:
+	switch (asked_mode) {
+	case IDLEMODE:
 		stop_pwm_and_reset_states_ifnot();
 		break;
-	case IDLE_ST:
-		stop_pwm_and_reset_states_ifnot();
-		break;
-	case ERROR_ST:
-		stop_pwm_and_reset_states_ifnot();
-		break;
-	case POWER_ST:
-		control_torque();
+	case POWERMODE:
+		//control_torque();
 		compute_duties();
 		apply_duties();
 		start_pwms_ifnot();
@@ -544,7 +552,7 @@ void loop_critical_task()
 	}
 
 	if (counter_time % decimation == 0) {
-		angle_index_f = angle_index;
+		/* angle_index_f = angle_index;
 		Va = Vabc.a;
 		duty_a = duty_abc.a;
 		duty_b = duty_abc.b;
@@ -559,7 +567,7 @@ void loop_critical_task()
 		HALL1_value_f = HALL1_value;
 		HALL2_value_f = HALL2_value;
 		HALL3_value_f = HALL3_value;
-		control_state_f = control_state;
+		control_state_f = control_state; */
 		scope.acquire();
 	}
 }
