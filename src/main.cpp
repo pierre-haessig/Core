@@ -77,14 +77,15 @@ static float32_t k_angle_offset = 0.0F;*/
 static float32_t meas_data;
 static float32_t I1_low_value;
 static float32_t I2_low_value;
+static float32_t I3_low_value;
 /* static float32_t I1_offset;
 static float32_t I2_offset;
 static float32_t tmpI1_offset;
-static float32_t tmpI2_offset; */
-static const float32_t NB_OFFSET = 2000.0;
+static float32_t tmpI2_offset;
+static const float32_t NB_OFFSET = 2000.0;*/
 static float32_t V1_low_value;
 static float32_t V2_low_value;
-// static float32_t V12_value;
+static float32_t V3_low_value;
 
 /* DC meas */
 static float32_t I_high;
@@ -132,7 +133,7 @@ static float32_t N = 1.0; */
 static float32_t upper_bound = MIN_DC_VOLTAGE * 0.4;
 static Pid pi_d = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);
 static Pid pi_q = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);*/
-const static uint32_t decimation = 10;
+const static uint32_t decimation = 2;
 static uint32_t counter_time;
 float32_t counter_time_f;
 // static float32_t w_estimate;
@@ -165,7 +166,7 @@ uint8_t asked_mode = IDLEMODE;
 
 const uint16_t SCOPE_SIZE = 512;
 uint16_t k_app_idx;
-ScopeMimicry scope(SCOPE_SIZE, 6); // 6 channels
+ScopeMimicry scope(SCOPE_SIZE, 8); // 8 channels
 static bool is_downloading;
 // static bool memory_print;
 
@@ -236,6 +237,11 @@ inline void retrieve_analog_datas()
 		I2_low_value = meas_data /* + I2_offset */;
 	}
 
+	meas_data = shield.sensors.getLatestValue(I3_LOW);
+	if (meas_data != NO_VALUE) {
+		I3_low_value = meas_data;
+	}
+
 	/* if (control_state == OFFSET_ST && counter_time < NB_OFFSET) {
 		tmpI1_offset += I1_low_value;
 		tmpI2_offset += I2_low_value;
@@ -254,6 +260,9 @@ inline void retrieve_analog_datas()
 	meas_data = shield.sensors.getLatestValue(V1_LOW);
 	if (meas_data != NO_VALUE) {
 		V1_low_value = meas_data;
+		if (V1_low_value > 1000.){
+			V1_low_value = 0.; //broken measurement
+		}
 	}
 
 	meas_data = shield.sensors.getLatestValue(V2_LOW);
@@ -261,10 +270,13 @@ inline void retrieve_analog_datas()
 		V2_low_value = meas_data;
 	}
 
+	meas_data = shield.sensors.getLatestValue(V3_LOW);
+	if (meas_data != NO_VALUE) {
+		V3_low_value = meas_data;
+	}
+
 	// Mesure de Vhigh
 	// V_high_filtered = vHigh_filter.calculateWithReturn(V_high);
-
-	// V12_value = V1_low_value - V2_low_value;
 }
 
 /* inline void get_position_and_speed()
@@ -393,12 +405,14 @@ void setup_routine()
 	spin.gpio.configurePin(HALL3, INPUT); */
 
 	// scope configuration
-	scope.connectChannel(V1_low_value, "V1_low");           /* 0 */
-	scope.connectChannel(V2_low_value, "V2_low");                         /* 1 */
-	scope.connectChannel(I1_low_value, "I1_low_value");     /* 2 */
-	scope.connectChannel(I2_low_value, "I2_low_value");     /* 3 */
-	scope.connectChannel(V_high, "V_high");     	  /* 4 */
-    scope.connectChannel(I_high, "I_high_value");     	  /* 5 */
+	scope.connectChannel(V1_low_value, "V1_low");
+	scope.connectChannel(V2_low_value, "V2_low");
+	scope.connectChannel(V3_low_value, "V3_low");
+	scope.connectChannel(I1_low_value, "I1_low_value");
+	scope.connectChannel(I2_low_value, "I2_low_value");
+	scope.connectChannel(I2_low_value, "I3_low_value");
+	scope.connectChannel(V_high, "V_high");
+    scope.connectChannel(I_high, "I_high_value");
 	scope.set_trigger(&mytrigger);
 	scope.set_delay(0.0);
 	scope.start();
@@ -462,6 +476,8 @@ void application_task()
         printk("%7.2f|", V1_low_value);
         printk("%7.2f:", I2_low_value);
         printk("%7.2f|", V2_low_value);
+		printk("%7.2f:", I3_low_value);
+        printk("%7.2f|", V3_low_value);
         printk("%7.2f:", I_high);
         printk("%7.2f\n", V_high);
 	/* } else { */
