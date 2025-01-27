@@ -92,7 +92,8 @@ static float32_t I_high;
 static float32_t V_high;
 
 /* Three phase system and dqo */
-static three_phase_t Vabc;
+static three_phase_t Vg_abc;
+static clarke_t Vg_clarke;
 static three_phase_t duty_abc;
 static three_phase_t Iabc;
 /*static dqo_t Vdq;
@@ -102,10 +103,11 @@ static float32_t angle_4_control; */
 
 /* variables used to get static value for scopemimicry */
 // static three_phase_t Iabc_ref;
-static float32_t duty_a, duty_b;
+/*static float32_t duty_a, duty_b;
 static float32_t Ia_ref;
 static float32_t Ib_ref;
-static float32_t Va;
+static float32_t Va;*/
+static float32_t Vg_alpha, Vg_beta;
 // static float32_t Iq_meas;
 // static float32_t Iq_ref;
 // static float32_t Iq_max;
@@ -166,7 +168,7 @@ uint8_t asked_mode = IDLEMODE;
 
 const uint16_t SCOPE_SIZE = 512;
 uint16_t k_app_idx;
-ScopeMimicry scope(SCOPE_SIZE, 8); // 8 channels
+ScopeMimicry scope(SCOPE_SIZE, 10); // 10 channels
 static bool is_downloading;
 // static bool memory_print;
 
@@ -274,6 +276,9 @@ inline void retrieve_analog_datas()
 	if (meas_data != NO_VALUE) {
 		V3_low_value = meas_data;
 	}
+
+	// Emulation of V1_low (broken measurement) assuming V1+V2+V3=0 (which is wrong: there is an offset + 3rd harmonics)
+	V1_low_value = -V2_low_value -V3_low_value;
 
 	// Mesure de Vhigh
 	// V_high_filtered = vHigh_filter.calculateWithReturn(V_high);
@@ -413,6 +418,8 @@ void setup_routine()
 	scope.connectChannel(I2_low_value, "I3_low_value");
 	scope.connectChannel(V_high, "V_high");
     scope.connectChannel(I_high, "I_high_value");
+	scope.connectChannel(Vg_alpha, "Vg_alpha");
+    scope.connectChannel(Vg_beta, "Vg_beta");
 	scope.set_trigger(&mytrigger);
 	scope.set_delay(0.0);
 	scope.start();
@@ -550,6 +557,10 @@ void loop_critical_task()
 	counter_time++;
 
 	retrieve_analog_datas();
+	Vg_abc.a = V1_low_value;
+	Vg_abc.b = V2_low_value;
+	Vg_abc.c = V3_low_value;
+	Vg_clarke = Transform::clarke(Vg_abc);
 
 	// get_position_and_speed();
 
@@ -584,6 +595,8 @@ void loop_critical_task()
 		HALL2_value_f = HALL2_value;
 		HALL3_value_f = HALL3_value;
 		control_state_f = control_state; */
+		Vg_alpha = Vg_clarke.alpha;
+		Vg_beta = Vg_clarke.beta;
 		scope.acquire();
 	}
 }
