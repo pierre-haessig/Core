@@ -32,7 +32,7 @@
 #include "TaskAPI.h"
 #include "ShieldAPI.h"
 //#include "arm_math_types.h"
-//#include "control_factory.h"
+#include "control_factory.h"
 #include "transform.h"
 //#include "trigo.h"
 #include "zephyr/console/console.h"
@@ -124,6 +124,18 @@ static float32_t Vg_alpha, Vg_beta;
 static LowPassFirstOrderFilter w_mes_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
 static float32_t V_high_filtered;
 static float32_t inverse_Vhigh; */
+/* Lowpass filters to estimate DC offset */
+const float32_t tau_dc = 0.102F; // tau=1/(2.pi.f0) with cutoff frequency f0=fgrid/32 so as to get -30 dB attenuation per filter
+static LowPassFirstOrderFilter v1_dcfilter1 = controlLibFactory.lowpassfilter(Ts, tau_dc);
+static LowPassFirstOrderFilter v1_dcfilter2 = controlLibFactory.lowpassfilter(Ts, tau_dc);
+static float32_t V1_low_dc1, V1_low_dc;
+static LowPassFirstOrderFilter v2_dcfilter1 = controlLibFactory.lowpassfilter(Ts, tau_dc);
+static LowPassFirstOrderFilter v2_dcfilter2 = controlLibFactory.lowpassfilter(Ts, tau_dc);
+static float32_t V2_low_dc1, V2_low_dc;
+static LowPassFirstOrderFilter v3_dcfilter1 = controlLibFactory.lowpassfilter(Ts, tau_dc);
+static LowPassFirstOrderFilter v3_dcfilter2 = controlLibFactory.lowpassfilter(Ts, tau_dc);
+static float32_t V3_low_dc1, V3_low_dc;
+
 
 /*--- PID ---*/
 /* static float32_t Kp = 30 * 0.035;
@@ -135,7 +147,8 @@ static float32_t N = 1.0; */
 static float32_t upper_bound = MIN_DC_VOLTAGE * 0.4;
 static Pid pi_d = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);
 static Pid pi_q = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);*/
-const static uint32_t decimation = 2;
+const static uint32_t decimation = 2; // decimation = 10 -> 1ms sampling -> 512 ms capture (25 periods)
+//decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
 static uint32_t counter_time;
 float32_t counter_time_f;
 // static float32_t w_estimate;
@@ -168,13 +181,14 @@ uint8_t asked_mode = IDLEMODE;
 
 const uint16_t SCOPE_SIZE = 512;
 uint16_t k_app_idx;
-ScopeMimicry scope(SCOPE_SIZE, 10); // 10 channels
+ScopeMimicry scope(SCOPE_SIZE, 8); // 10 channels
 static bool is_downloading;
 // static bool memory_print;
 
 bool mytrigger()
 {
-	return (pwm_enable);
+	//return (pwm_enable);
+	return (counter_time_f > 0.5F);
 }
 
 void dump_scope_datas(ScopeMimicry &scope) {
@@ -282,6 +296,17 @@ inline void retrieve_analog_datas()
 
 	// Mesure de Vhigh
 	// V_high_filtered = vHigh_filter.calculateWithReturn(V_high);
+	/* Apply DC offset estimation filters */
+	V1_low_dc1 = v1_dcfilter1.calculateWithReturn(V1_low_value);
+	V1_low_dc  = v1_dcfilter2.calculateWithReturn(V1_low_dc1);
+	V2_low_dc1 = v2_dcfilter1.calculateWithReturn(V2_low_value);
+	V2_low_dc  = v2_dcfilter2.calculateWithReturn(V2_low_dc1);
+	V3_low_dc1 = v3_dcfilter1.calculateWithReturn(V3_low_value);
+	V3_low_dc  = v3_dcfilter2.calculateWithReturn(V3_low_dc1);
+	/* Subtract offset */
+	V1_low_value -= V1_low_dc;
+	V2_low_value -= V2_low_dc;
+	V3_low_value -= V3_low_dc;
 }
 
 /* inline void get_position_and_speed()
@@ -412,14 +437,15 @@ void setup_routine()
 	// scope configuration
 	scope.connectChannel(V1_low_value, "V1_low");
 	scope.connectChannel(V2_low_value, "V2_low");
-	scope.connectChannel(V3_low_value, "V3_low");
+	//scope.connectChannel(V3_low_value, "V3_low");
 	scope.connectChannel(I1_low_value, "I1_low_value");
 	scope.connectChannel(I2_low_value, "I2_low_value");
 	scope.connectChannel(I2_low_value, "I3_low_value");
-	scope.connectChannel(V_high, "V_high");
+	//scope.connectChannel(V_high, "V_high");
     scope.connectChannel(I_high, "I_high_value");
 	scope.connectChannel(Vg_alpha, "Vg_alpha");
-    scope.connectChannel(Vg_beta, "Vg_beta");
+	scope.connectChannel(Vg_beta, "Vg_beta");
+
 	scope.set_trigger(&mytrigger);
 	scope.set_delay(0.0);
 	scope.start();
@@ -480,11 +506,11 @@ void application_task()
 	/* if (!memory_print) { */
 		printk("%.2f|", duty_cycle);
         printk("%7.2f:", I1_low_value);
-        printk("%7.2f|", V1_low_value);
+        printk("%7.2f (%4.2f)|", V1_low_value, V1_low_dc);
         printk("%7.2f:", I2_low_value);
-        printk("%7.2f|", V2_low_value);
+        printk("%7.2f (%4.2f)|", V2_low_value, V2_low_dc);
 		printk("%7.2f:", I3_low_value);
-        printk("%7.2f|", V3_low_value);
+        printk("%7.2f (%4.2f)|", V3_low_value, V3_low_dc);
         printk("%7.2f:", I_high);
         printk("%7.2f\n", V_high);
 	/* } else { */
@@ -555,6 +581,7 @@ void application_task()
 void loop_critical_task()
 {
 	counter_time++;
+	counter_time_f = counter_time*Ts;
 
 	retrieve_analog_datas();
 	Vg_abc.a = V1_low_value;
