@@ -211,7 +211,7 @@ class RecordedDatas(DeviceMonitorFilterBase):
                 axs[3].step(tics, df[s], label=s)
             else:
                 # manual filter values which are outliers
-                isna = df[s] > 100  # scope issue where the angle gets frequency value!!
+                isna = df[s] > 10  # scope issue where the angle gets frequency value!!
                 df[s][isna] = pd.NA
                 axs[4].step(tics, df[s], label=s)
         for ax in axs:
