@@ -53,10 +53,6 @@ static const float32_t V_HIGH_MIN = 5.0;       // to start the POWER
 static const float32_t Ts = 100.e-6F;
 static const uint32_t control_task_period = (uint32_t)(Ts * 1.e6F);
 
-/* Hall effect sensors */
-/*static uint8_t HALL1_value;
-static uint8_t HALL2_value;
-static uint8_t HALL3_value;*/
 
 /* PLL variables */
 const float32_t grid_w0 = 50.0F * 2.0F*PI;
@@ -73,21 +69,6 @@ const float32_t Ki_pll = (wn * wn) / grid_Vpk;
 
 static Pid pi_pll;
 static PidParams pi_pll_params; 
-
-/*
-static uint8_t angle_index;
-static float32_t hall_angle;
-static PllAngle pllangle = controlLibFactory.pllAngle(Ts, 10.0F, 0.04F);
-static PllDatas pllDatas;
-static float32_t angle_filtered;
-static float32_t w_meas;*/
-/*
- * one sector for one index value
- * index = H1*2^0 + H2*2^1 + H3*2^2
- */
-/*
-static int16_t sector[] = {-1, 5, 1, 0, 3, 4, 2};
-static float32_t k_angle_offset = 0.0F;*/
 
 /* LEG meas */
 static float32_t meas_data;
@@ -115,7 +96,6 @@ static three_phase_t Iabc;
 static dqo_t Vg_dq;
 // static dqo_t Idq;
 // static dqo_t Idq_ref;
-// static float32_t angle_4_control;
 
 /* variables used to get static value for scopemimicry */
 // static three_phase_t Iabc_ref;
@@ -128,13 +108,7 @@ static float32_t Vg_alpha, Vg_beta;
 // static float32_t Iq_ref;
 // static float32_t Iq_max;
 static float32_t Vg_d, Vg_q;
-// static float32_t HALL1_value_f;
-// static float32_t HALL2_value_f;
-// static float32_t HALL3_value_f;
-// static float32_t angle_index_f;
 
-// We make only torque control.
-// static float32_t manual_Iq_ref;
 
 /* static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
 static LowPassFirstOrderFilter w_mes_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
@@ -290,21 +264,6 @@ inline void retrieve_analog_datas()
 	V2_low_value -= V2_low_dc;
 	V3_low_value -= V3_low_dc;
 }
-
-/* inline void get_position_and_speed()
-{
-	// we build angle index using HALL values.
-	HALL1_value = spin.gpio.readPin(HALL1);
-	HALL2_value = spin.gpio.readPin(HALL2);
-	HALL3_value = spin.gpio.readPin(HALL3);
-	angle_index = HALL3_value * 4 + HALL2_value * 2 + HALL1_value * 1;
-	hall_angle = ot_modulo_2pi(PI / 3.0 * sector[angle_index] + PI * k_angle_offset / 24.0);
-	w_estimate = pulsation_estimator(sector[angle_index], counter_time * Ts);
-	pllDatas = pllangle.calculateWithReturn(hall_angle);
-
-	angle_filtered = pllDatas.angle;
-	w_meas = w_mes_filter.calculateWithReturn(pllDatas.w);
-} */
 
 /* inline void overcurrent_mngt()
 {
