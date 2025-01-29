@@ -60,6 +60,7 @@ static float32_t grid_w = grid_w0; // rad/s
 static float32_t grid_angle = 0.0F; // rad/s
 
 // parameters of the PLL PI filter
+const bool PLL_ON=true; // ENABLE/DISABLE grid frequency tracking. If false, w=w0
 const float32_t grid_Vpk = 20.0F; // V
 const float32_t rise_time = 1.0F * 2.0F * PI / grid_w0;
 const float32_t wn = 3.0F / rise_time;
@@ -91,9 +92,14 @@ static float32_t V_high;
 /* Three phase system and dqo */
 static three_phase_t Vg_abc;
 static clarke_t Vg_clarke;
-static three_phase_t duty_abc;
 static three_phase_t Iabc;
 static dqo_t Vg_dq;
+/* Inverter voltages and duty cycle */
+static three_phase_t Vi_abc;
+static dqo_t Vi_dq;
+static three_phase_t duty_abc;
+
+
 // static dqo_t Idq;
 // static dqo_t Idq_ref;
 
@@ -109,11 +115,11 @@ static float32_t Vg_alpha, Vg_beta;
 // static float32_t Iq_max;
 static float32_t Vg_d, Vg_q;
 
-
-/* static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
-static LowPassFirstOrderFilter w_mes_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
+/*V_high filter (5ms lowpass)*/
+static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
 static float32_t V_high_filtered;
-static float32_t inverse_Vhigh; */
+static float32_t inverse_Vhigh;
+
 /* Lowpass filters to estimate DC offset */
 const float32_t tau_dc = 0.102F; // tau=1/(2.pi.f0) with cutoff frequency f0=fgrid/32 so as to get -30 dB attenuation per filter
 static LowPassFirstOrderFilter v1_dcfilter1 = controlLibFactory.lowpassfilter(Ts, tau_dc);
@@ -196,7 +202,7 @@ void dump_scope_datas(ScopeMimicry &scope) {
 
 inline void run_grid_PLL()
 {	
-	if (counter_time_f > 0.5F) { /*PLL starts at 0.5s*/
+	if (PLL_ON && counter_time_f > 0.5F) { /*PLL starts at 0.5s*/
 		grid_w = grid_w0 + pi_pll.calculateWithReturn(0, -Vg_dq.q);
 	}
 	grid_angle = ot_modulo_2pi(grid_angle + grid_w*Ts);
