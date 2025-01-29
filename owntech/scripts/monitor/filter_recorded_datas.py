@@ -95,8 +95,8 @@ class RecordedDatas(DeviceMonitorFilterBase):
 
                 data_frame = self.to_dataFrame(file_to_record+".txt")
                 data_frame.to_csv(file_to_record+".csv")
-                figure = self.plot_df(data_frame)
-                figure.savefig(file_to_record+".png")
+                figure = self.plot_df_Pierre(data_frame)
+                figure.savefig(file_to_record+".png", dpi=250)
 
 
             if self.state == RECORD:
@@ -191,4 +191,32 @@ class RecordedDatas(DeviceMonitorFilterBase):
         for ax in axs:
             ax.legend()
             ax.grid()
+        return fig
+    
+    def plot_df_Pierre(self, df):
+        """ plot dataframe in Pierre's way
+        """
+        fig, axs = plt.subplots(5, 1, sharex=True, figsize=(8,6))
+        tics = np.arange(len(df))
+        if "k_acquire" in df:
+            del df["k_acquire"]
+        for s in df:
+            if s.startswith("V"):
+                axs[0].step(tics, df[s], label=s)
+            elif s.startswith("T"): # transforms
+                axs[1].step(tics, df[s], label=s[1:])
+            elif s.startswith("I"):
+                axs[2].step(tics, df[s], label=s)
+            elif s.startswith("w"):
+                axs[3].step(tics, df[s], label=s)
+            else:
+                # manual filter values which are outliers
+                isna = df[s] > 100  # scope issue where the angle gets frequency value!!
+                df[s][isna] = pd.NA
+                axs[4].step(tics, df[s], label=s)
+        for ax in axs:
+            ax.legend(ncols=2)
+            ax.grid()
+        
+        fig.tight_layout()
         return fig

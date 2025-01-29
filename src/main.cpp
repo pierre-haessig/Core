@@ -58,6 +58,22 @@ static const uint32_t control_task_period = (uint32_t)(Ts * 1.e6F);
 static uint8_t HALL2_value;
 static uint8_t HALL3_value;*/
 
+/* PLL variables */
+const float32_t grid_w0 = 50.0F * 2.0F*PI;
+static float32_t grid_w = grid_w0; // rad/s
+static float32_t grid_angle = 0.0F; // rad/s
+
+// parameters of the PLL PI filter
+const float32_t grid_Vpk = 20.0F; // V
+const float32_t rise_time = 1.0F * 2.0F * PI / grid_w0;
+const float32_t wn = 3.0F / rise_time;
+const float32_t xsi = 0.7F;
+const float32_t Kp_pll = 2 * wn * xsi / grid_Vpk;
+const float32_t Ki_pll = (wn * wn) / grid_Vpk;
+
+static Pid pi_pll;
+static PidParams pi_pll_params; 
+
 /*
 static uint8_t angle_index;
 static float32_t hall_angle;
@@ -96,10 +112,10 @@ static three_phase_t Vg_abc;
 static clarke_t Vg_clarke;
 static three_phase_t duty_abc;
 static three_phase_t Iabc;
-/*static dqo_t Vdq;
-static dqo_t Idq;
-static dqo_t Idq_ref;
-static float32_t angle_4_control; */
+static dqo_t Vg_dq;
+// static dqo_t Idq;
+// static dqo_t Idq_ref;
+// static float32_t angle_4_control;
 
 /* variables used to get static value for scopemimicry */
 // static three_phase_t Iabc_ref;
@@ -111,7 +127,7 @@ static float32_t Vg_alpha, Vg_beta;
 // static float32_t Iq_meas;
 // static float32_t Iq_ref;
 // static float32_t Iq_max;
-// static float32_t Vd, Vq;
+static float32_t Vg_d, Vg_q;
 // static float32_t HALL1_value_f;
 // static float32_t HALL2_value_f;
 // static float32_t HALL3_value_f;
@@ -137,21 +153,10 @@ static LowPassFirstOrderFilter v3_dcfilter2 = controlLibFactory.lowpassfilter(Ts
 static float32_t V3_low_dc1, V3_low_dc;
 
 
-/*--- PID ---*/
-/* static float32_t Kp = 30 * 0.035;
-static float32_t Ti = 0.002029;
-static float32_t Td = 0.0F;
-static float32_t N = 1.0; */
-/* coef 0.4 comes from Va_max =  (α_max - 0.5) * Udc */
-/* static float32_t lower_bound = -MIN_DC_VOLTAGE * 0.4;
-static float32_t upper_bound = MIN_DC_VOLTAGE * 0.4;
-static Pid pi_d = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);
-static Pid pi_q = controlLibFactory.pid(Ts, Kp, Ti, Td, N, lower_bound, upper_bound);*/
-const static uint32_t decimation = 2; // decimation = 10 -> 1ms sampling -> 512 ms capture (25 periods)
-//decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
+/* Time counters */
 static uint32_t counter_time;
 float32_t counter_time_f;
-// static float32_t w_estimate;
+
 uint8_t received_serial_char;
 
 static float32_t duty_cycle = 0.5; // duty cycle reference
@@ -179,16 +184,21 @@ static float32_t control_state_f; */
 static bool pwm_enable;
 uint8_t asked_mode = IDLEMODE;
 
+/*Scope declaration*/
 const uint16_t SCOPE_SIZE = 512;
-uint16_t k_app_idx;
-ScopeMimicry scope(SCOPE_SIZE, 8); // 10 channels
-static bool is_downloading;
-// static bool memory_print;
+ScopeMimicry scope(SCOPE_SIZE, 13);
+static bool dump_scope_req;
+/*Scope decimation (sampling rate reduction from the base 10 kHz control loop frequency)
+- decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
+- decimation = 10 -> 1ms sampling -> 512 ms capture (25 periods)
+*/
+const static uint32_t scope_decimation = 2; 
 
 bool mytrigger()
 {
 	//return (pwm_enable);
-	return (counter_time_f > 0.5F);
+	//return true;
+	return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
 
 void dump_scope_datas(ScopeMimicry &scope) {
@@ -210,37 +220,14 @@ void dump_scope_datas(ScopeMimicry &scope) {
 	error_counter = 0;
 } */
 
-/**
- * @brief a periodmeter function which estimate pulsation
- * for the sector variable (one integer value correspond to π/3).
- *
- * @param sector assume sector is integer in [0, 5]
- * @param time in [s]
- * @return pulsation (float)
- */
-/* float32_t pulsation_estimator(int16_t sector, float32_t time)
-{
-	static float32_t w_estimate_intern = 0.0F;
-	static int16_t prev_sector;
-	static float32_t prev_time = 0.0F;
-	int16_t delta_sector;
-	float32_t sixty_degre_step_time;
-	delta_sector = sector - prev_sector;
-	prev_sector = sector;
-	if (delta_sector == 1 || delta_sector == -5) {
-		// positive speed
-		sixty_degre_step_time = (time - prev_time);
-		w_estimate_intern = (PI / 3.0) / sixty_degre_step_time;
-		prev_time = time;
+inline void run_grid_PLL()
+{	
+	if (counter_time_f > 0.5F) { /*PLL starts at 0.5s*/
+		grid_w = grid_w0 + pi_pll.calculateWithReturn(0, -Vg_dq.q);
 	}
-	if (delta_sector == -1 || delta_sector == 5) {
-		sixty_degre_step_time = (time - prev_time);
-		w_estimate_intern = (-PI / 3.0) / sixty_degre_step_time;
-		prev_time = time;
-	}
-	return w_estimate_intern;
-} */
-
+	grid_angle = ot_modulo_2pi(grid_angle + grid_w*Ts);
+}
+/*Read measurements and apply basic filters*/
 inline void retrieve_analog_datas()
 {
 	meas_data = shield.sensors.getLatestValue(I1_LOW);
@@ -257,11 +244,6 @@ inline void retrieve_analog_datas()
 	if (meas_data != NO_VALUE) {
 		I3_low_value = meas_data;
 	}
-
-	/* if (control_state == OFFSET_ST && counter_time < NB_OFFSET) {
-		tmpI1_offset += I1_low_value;
-		tmpI2_offset += I2_low_value;
-	} */
 
 	meas_data = shield.sensors.getLatestValue(V_HIGH);
 	if (meas_data != NO_VALUE) {
@@ -430,22 +412,40 @@ void setup_routine()
 	shield.power.initBuck(ALL);
 	shield.sensors.enableDefaultOwnverterSensors();
 
-	/* spin.gpio.configurePin(HALL1, INPUT);
-	spin.gpio.configurePin(HALL2, INPUT);
-	spin.gpio.configurePin(HALL3, INPUT); */
-
 	// scope configuration
 	scope.connectChannel(V1_low_value, "V1_low");
 	scope.connectChannel(V2_low_value, "V2_low");
-	//scope.connectChannel(V3_low_value, "V3_low");
+	scope.connectChannel(V3_low_value, "V3_low");
+	// Clarke and Park transformed voltages
+	scope.connectChannel(Vg_alpha, "TVg_alpha");
+	scope.connectChannel(Vg_beta, "TVg_beta");
+	scope.connectChannel(Vg_d, "TVg_d");
+	scope.connectChannel(Vg_q, "TVg_q");
+	// scope.connectChannel(V2_low_dc, "TV2_low_dc");
+	// scope.connectChannel(V3_low_dc, "TV3_low_dc");
 	scope.connectChannel(I1_low_value, "I1_low_value");
 	scope.connectChannel(I2_low_value, "I2_low_value");
-	scope.connectChannel(I2_low_value, "I3_low_value");
+	scope.connectChannel(I3_low_value, "I3_low_value");
 	//scope.connectChannel(V_high, "V_high");
     scope.connectChannel(I_high, "I_high_value");
-	scope.connectChannel(Vg_alpha, "Vg_alpha");
-	scope.connectChannel(Vg_beta, "Vg_beta");
+	// Frequency and angle of PLL
+	scope.connectChannel(grid_w, "w");
+	scope.connectChannel(grid_angle, "angle");
 
+
+	/*PLL setup*/
+	// parameters of the pll pi controller
+    pi_pll_params.Ts = Ts;
+    pi_pll_params.Td = 0.0;
+    pi_pll_params.N = 1;
+    pi_pll_params.Ti = Kp_pll / Ki_pll;
+    pi_pll_params.Kp = Kp_pll;
+    pi_pll_params.lower_bound = -1.0F * grid_w0;
+    pi_pll_params.upper_bound = 1.0F * grid_w0;
+
+    pi_pll.init(pi_pll_params);
+    pi_pll.reset(0.0);
+	
 	scope.set_trigger(&mytrigger);
 	scope.set_delay(0.0);
 	scope.start();
@@ -481,7 +481,7 @@ void loop_background_task()
 		asked_mode = IDLEMODE;
 		break;
 	case 'r':
-		is_downloading = true;
+		dump_scope_req = true;
 	case 'u':
         duty_cycle += duty_step1; // fine step
         break;
@@ -503,38 +503,20 @@ void loop_background_task()
 
 void application_task()
 {
-	/* if (!memory_print) { */
-		printk("%.2f|", duty_cycle);
-        printk("%7.2f:", I1_low_value);
-        printk("%7.2f (%4.2f)|", V1_low_value, V1_low_dc);
-        printk("%7.2f:", I2_low_value);
-        printk("%7.2f (%4.2f)|", V2_low_value, V2_low_dc);
-		printk("%7.2f:", I3_low_value);
-        printk("%7.2f (%4.2f)|", V3_low_value, V3_low_dc);
-        printk("%7.2f:", I_high);
-        printk("%7.2f\n", V_high);
-	/* } else { */
-		/* If memory_print is true then we plot scope datas in an infinite loop
-		 * This can be used with ownplot if you have not python script installed to
-		 * plot downloaded data using dump_scope_datas().
-		* */
-		/* k_app_idx = (k_app_idx + 1) % SCOPE_SIZE;
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 0));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 1));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 2));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 3));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 4));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 5));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 6));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 7));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 8));
-		printk("%.2f:", scope.get_channel_value(k_app_idx, 9));
-		printk("\n");
-	} */
 
-	if (is_downloading) {
+	printk("%.2f|", (double)duty_cycle);
+	printk("%7.2f:", (double)I1_low_value);
+	printk("%7.2f (%4.2f)|", (double)V1_low_value, (double)V1_low_dc);
+	printk("%7.2f:", (double)I2_low_value);
+	printk("%7.2f (%4.2f)|", (double)V2_low_value, (double)V2_low_dc);
+	printk("%7.2f:", (double)I3_low_value);
+	printk("%7.2f (%4.2f)|", (double)V3_low_value, (double)V3_low_dc);
+	printk("%7.2f:", (double)I_high);
+	printk("%7.2f\n", (double)V_high);
+
+	if (dump_scope_req) {
 		dump_scope_datas(scope);
-		is_downloading = false;
+		dump_scope_req = false;
 	}
 	/* switch (control_state) {
 	case OFFSET_ST:
@@ -584,12 +566,13 @@ void loop_critical_task()
 	counter_time_f = counter_time*Ts;
 
 	retrieve_analog_datas();
+	run_grid_PLL();
 	Vg_abc.a = V1_low_value;
 	Vg_abc.b = V2_low_value;
 	Vg_abc.c = V3_low_value;
+	// Transform voltage
 	Vg_clarke = Transform::clarke(Vg_abc);
-
-	// get_position_and_speed();
+	Vg_dq = Transform::rotation_to_dqo(Vg_clarke, grid_angle);
 
 	// overcurrent_mngt();
 
@@ -605,25 +588,11 @@ void loop_critical_task()
 		break;
 	}
 
-	if (counter_time % decimation == 0) {
-		/* angle_index_f = angle_index;
-		Va = Vabc.a;
-		duty_a = duty_abc.a;
-		duty_b = duty_abc.b;
-		Iq_ref = Idq_ref.q;
-		Iq_meas = Idq.q;
-		Vd = Vdq.d;
-		Vq = Vdq.q;
-		Iabc_ref = Transform::to_threephase(Idq_ref, angle_4_control);
-		Ia_ref = Iabc_ref.a;
-		Ib_ref = Iabc_ref.b;
-		counter_time_f = (float32_t)counter_time;
-		HALL1_value_f = HALL1_value;
-		HALL2_value_f = HALL2_value;
-		HALL3_value_f = HALL3_value;
-		control_state_f = control_state; */
+	if (counter_time % scope_decimation == 0) {
 		Vg_alpha = Vg_clarke.alpha;
 		Vg_beta = Vg_clarke.beta;
+		Vg_d = Vg_dq.d;
+		Vg_q = Vg_dq.q;
 		scope.acquire();
 	}
 }
