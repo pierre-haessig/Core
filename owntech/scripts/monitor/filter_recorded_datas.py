@@ -196,24 +196,28 @@ class RecordedDatas(DeviceMonitorFilterBase):
     def plot_df_Pierre(self, df):
         """ plot dataframe in Pierre's way
         """
-        fig, axs = plt.subplots(5, 1, sharex=True, figsize=(8,6))
+        fig, axs = plt.subplots(7, 1, sharex=True, figsize=(8,10))
         tics = np.arange(len(df))
         if "k_acquire" in df:
             del df["k_acquire"]
         for s in df:
-            if s.startswith("V"):
+            if s.startswith("Vi"):
+                axs[1].step(tics, df[s], label=s)
+            elif s.startswith("V"):
                 axs[0].step(tics, df[s], label=s)
-            elif s.startswith("T"): # transforms
-                axs[1].step(tics, df[s], label=s[1:])
-            elif s.startswith("I"):
+            elif s.startswith("duty"):
                 axs[2].step(tics, df[s], label=s)
+            elif s.startswith("T"): # transformed voltages
+                axs[3].step(tics, df[s], label=s[1:]) # remove leading "T" from label
+            elif s.startswith("I"):
+                axs[4].step(tics, df[s], label=s)
             elif s.startswith("w"):
-                axs[3].step(tics, df[s], label=s)
+                axs[5].step(tics, df[s], label=s)
             else:
                 # manual filter values which are outliers
                 isna = df[s] > 10  # scope issue where the angle gets frequency value!!
-                df[s][isna] = pd.NA
-                axs[4].step(tics, df[s], label=s)
+                df.loc[isna, s] = pd.NA
+                axs[6].step(tics, df[s], label=s)
         for ax in axs:
             ax.legend(ncols=2)
             ax.grid()

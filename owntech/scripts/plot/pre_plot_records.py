@@ -135,6 +135,37 @@ def plot_df(df):
         ax.grid()
     return fig
 
+def plot_df_Pierre(df):
+    """ plot dataframe in Pierre's way
+    """
+    fig, axs = plt.subplots(7, 1, sharex=True, figsize=(8,10))
+    tics = np.arange(len(df))
+    if "k_acquire" in df:
+        del df["k_acquire"]
+    for s in df:
+        if s.startswith("Vi"):
+            axs[1].step(tics, df[s], label=s)
+        elif s.startswith("V"):
+            axs[0].step(tics, df[s], label=s)
+        elif s.startswith("duty"):
+            axs[2].step(tics, df[s], label=s)
+        elif s.startswith("T"): # transformed voltages
+            axs[3].step(tics, df[s], label=s[1:]) # remove leading "T" from label
+        elif s.startswith("I"):
+            axs[4].step(tics, df[s], label=s)
+        elif s.startswith("w"):
+            axs[5].step(tics, df[s], label=s)
+        else:
+            # manual filter values which are outliers
+            isna = df[s] > 10  # scope issue where the angle gets frequency value!!
+            df.loc[isna, s] = pd.NA
+            axs[6].step(tics, df[s], label=s)
+    for ax in axs:
+        ax.legend(ncols=2)
+        ax.grid()
+    
+    return fig
+
 #Dummy function to print a user friendly message using env.VerboseAction()
 #After successfully loading an example.
 def PrintSuccess(target, source, env):
@@ -155,7 +186,7 @@ if "plot-record" in COMMAND_LINE_TARGETS:
     if records != -1 :
         for i,record in enumerate(records):
             print(style.MESSAGE + f"record n°{i}, name {record}")
-        print("Enter record number to plot")
+        print("Enter record number to plot (Pierre's version)")
         try:
             record_number = int(input())
             print("The record number is:", record_number)
@@ -165,8 +196,9 @@ if "plot-record" in COMMAND_LINE_TARGETS:
                                         "src",                                  \
                                         "Data_records",                         \
                                         records[record_number]))
-        fig = plot_df(df)
+        fig = plot_df_Pierre(df)
         fig.suptitle(records[record_number])
+        fig.tight_layout()
         plt.show()
 
         exit(0)

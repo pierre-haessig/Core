@@ -46,13 +46,13 @@ void loop_critical_task();   // Code to be executed in real time in the critical
 void application_task();
 //--------------USER VARIABLES DECLARATIONS-------------------
 
-// static const float32_t AC_CURRENT_LIMIT = 3.0;
-// static const float32_t DC_CURRENT_LIMIT = 2.0;
-// static const float32_t MIN_DC_VOLTAGE = 30.0F; // for control
+static const float32_t AC_CURRENT_LIMIT = 3.0;
+static const float32_t DC_CURRENT_LIMIT = 3.0;
 static const float32_t V_HIGH_MIN = 5.0;       // to start the POWER
+
+/* Control task period */
 static const float32_t Ts = 100.e-6F;
 static const uint32_t control_task_period = (uint32_t)(Ts * 1.e6F);
-
 
 /* PLL variables */
 const float32_t grid_w0 = 50.0F * 2.0F*PI;
@@ -60,7 +60,7 @@ static float32_t grid_w = grid_w0; // rad/s
 static float32_t grid_angle = 0.0F; // rad/s
 
 // parameters of the PLL PI filter
-const bool PLL_ON=true; // ENABLE/DISABLE grid frequency tracking. If false, w=w0
+static bool pll_on=true; // ENABLE/DISABLE grid frequency tracking. If false, w=w0
 const float32_t grid_Vpk = 20.0F; // V
 const float32_t rise_time = 1.0F * 2.0F * PI / grid_w0;
 const float32_t wn = 3.0F / rise_time;
@@ -98,7 +98,10 @@ static dqo_t Vg_dq;
 static three_phase_t Vi_abc;
 static dqo_t Vi_dq;
 static three_phase_t duty_abc;
-
+/*Inverter voltage set point */
+static float32_t Vi_d_setpoint = 0.0; // d channel setpoint, that is amplitude setpoint
+const float32_t V_step1 = 0.1; // Voltage step (V), fine
+const float32_t V_step2 = 0.5; // Voltage step (V), coarse
 
 // static dqo_t Idq;
 // static dqo_t Idq_ref;
@@ -107,13 +110,15 @@ static three_phase_t duty_abc;
 // static three_phase_t Iabc_ref;
 /*static float32_t duty_a, duty_b;
 static float32_t Ia_ref;
-static float32_t Ib_ref;
-static float32_t Va;*/
+static float32_t Ib_ref;*/
 static float32_t Vg_alpha, Vg_beta;
 // static float32_t Iq_meas;
 // static float32_t Iq_ref;
 // static float32_t Iq_max;
 static float32_t Vg_d, Vg_q;
+static float32_t Vi_a, Vi_b, Vi_c;
+static float32_t duty_a, duty_b, duty_c;
+
 
 /*V_high filter (5ms lowpass)*/
 static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
@@ -139,34 +144,29 @@ float32_t counter_time_f;
 
 uint8_t received_serial_char;
 
-static float32_t duty_cycle = 0.5; // duty cycle reference
-const float32_t duty_step1 = 0.05; // duty cycle step, fine
-const float32_t duty_step2 = 0.20; // duty cycle step, coarse
+/* Operation modes (for state machine logic) */
 
-enum serial_interface_menu_mode // LIST OF POSSIBLE MODES FOR THE OWNTECH
-				// CONVERTER
-{
-	IDLEMODE = 0,
-	POWERMODE = 1,
+enum Request_mode { // LIST OF POSSIBLE MODE REQUESTS FOR THE CONVERTER
+	IDLE_REQ,
+	POWER_REQ
 };
+Request_mode request_mode = IDLE_REQ;
 
-/* enum control_state_mode {
-	OFFSET_ST = 0,
-	IDLE_ST = 1,
-	POWER_ST = 2,
-	ERROR_ST = 3
-}; */
+enum Control_state { // LIST OF POSSIBLE OPERATION MODES FOR THE CONVERTER
+	IDLE_ST,
+	POWER_ST,
+	ERROR_ST
+};
+enum Control_state control_state;
 
-/* enum control_state_mode control_state;
-static float32_t control_state_f; */
-
-// static uint16_t error_counter;
+// Helper mode control variables
+static uint16_t error_counter;
 static bool pwm_enable;
-uint8_t asked_mode = IDLEMODE;
+
 
 /*Scope declaration*/
-const uint16_t SCOPE_SIZE = 512;
-ScopeMimicry scope(SCOPE_SIZE, 13);
+const uint16_t SCOPE_SIZE = 256;
+ScopeMimicry scope(SCOPE_SIZE, 20);
 static bool dump_scope_req;
 /*Scope decimation (sampling rate reduction from the base 10 kHz control loop frequency)
 - decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
@@ -176,9 +176,9 @@ const static uint32_t scope_decimation = 2;
 
 bool mytrigger()
 {
-	//return (pwm_enable);
+	return (pwm_enable);
 	//return true;
-	return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
+	//return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
 
 void dump_scope_datas(ScopeMimicry &scope) {
@@ -202,9 +202,9 @@ void dump_scope_datas(ScopeMimicry &scope) {
 
 inline void run_grid_PLL()
 {	
-	if (PLL_ON && counter_time_f > 0.5F) { /*PLL starts at 0.5s*/
-		grid_w = grid_w0 + pi_pll.calculateWithReturn(0, -Vg_dq.q);
-	}
+	if (pll_on) {
+		grid_w = grid_w0 + pi_pll.calculateWithReturn(0, -Vg_dq.q); // -Vq as measurement so that process error = +Vq
+	} // else grid_w stays constant
 	grid_angle = ot_modulo_2pi(grid_angle + grid_w*Ts);
 }
 /*Read measurements and apply basic filters*/
@@ -256,8 +256,8 @@ inline void retrieve_analog_datas()
 	// Emulation of V1_low (broken measurement) assuming V1+V2+V3=0 (which is wrong: there is an offset + 3rd harmonics)
 	V1_low_value = -V2_low_value -V3_low_value;
 
-	// Mesure de Vhigh
-	// V_high_filtered = vHigh_filter.calculateWithReturn(V_high);
+	// Smooth Vhigh
+	V_high_filtered = vHigh_filter.calculateWithReturn(V_high);
 	/* Apply DC offset estimation filters */
 	V1_low_dc1 = v1_dcfilter1.calculateWithReturn(V1_low_value);
 	V1_low_dc  = v1_dcfilter2.calculateWithReturn(V1_low_dc1);
@@ -271,7 +271,8 @@ inline void retrieve_analog_datas()
 	V3_low_value -= V3_low_dc;
 }
 
-/* inline void overcurrent_mngt()
+/*Monitor currents and go to ERROR_ST if needed. Timed out by error_counter > 2*/
+inline void overcurrent_mngt()
 {
 	if (I1_low_value > AC_CURRENT_LIMIT || I1_low_value < -AC_CURRENT_LIMIT ||
 	    I2_low_value > AC_CURRENT_LIMIT || I2_low_value < -AC_CURRENT_LIMIT ||
@@ -281,7 +282,7 @@ inline void retrieve_analog_datas()
 	if (error_counter > 2) {
 		control_state = ERROR_ST;
 	}
-} */
+}
 
 inline void stop_pwm_and_reset_states_ifnot()
 {
@@ -314,15 +315,34 @@ inline void stop_pwm_and_reset_states_ifnot()
 	Vabc = Transform::to_threephase(Vdq, angle_4_control);
 } */
 
-inline void compute_duties()
+/* Convert Vi_abc voltages to duty cycle using Vdc inverse, including saturations*/
+inline float32_t voltage_to_duty(float32_t Vleg, float32_t inverse_Vhigh)
 {
-	/* inverse_Vhigh = 1.0 / MIN_DC_VOLTAGE;
-	duty_abc.a = (Vabc.a * inverse_Vhigh + 0.5);
-	duty_abc.b = (Vabc.b * inverse_Vhigh + 0.5);
-	duty_abc.c = (Vabc.c * inverse_Vhigh + 0.5); */
-	duty_abc.a = duty_cycle;
-	duty_abc.b = duty_cycle;
-	duty_abc.c = duty_cycle;
+	static float32_t duty_raw;
+	duty_raw = Vleg * inverse_Vhigh + 0.5F;
+	if (duty_raw > 1.0F) {
+		return 1.0F;
+	}
+	else if (duty_raw < 0.0F) {
+		return 0.0F;
+	}
+	else {
+		return duty_raw;
+	}
+}
+
+inline void compute_duties()
+{	
+	if (V_high_filtered > V_HIGH_MIN ) {
+		inverse_Vhigh = 1.0F / V_high_filtered;
+	}
+	else {
+		inverse_Vhigh = 1.0F / V_HIGH_MIN;
+	}
+	
+	duty_abc.a = voltage_to_duty(Vi_abc.a, inverse_Vhigh);
+	duty_abc.b = voltage_to_duty(Vi_abc.b, inverse_Vhigh);
+	duty_abc.c = voltage_to_duty(Vi_abc.c, inverse_Vhigh);
 }
 
 inline void apply_duties()
@@ -341,7 +361,8 @@ void start_pwms_ifnot()
 }
 
 void init_variables()
-{
+{	
+	/*Note: many variables missing from this initialization!*/
 	/* to count the time */
 	counter_time = 0;
 	/* variable for measurements */
@@ -349,20 +370,10 @@ void init_variables()
 	I2_low_value = 0.0F;
 	I_high = 0.0F;
 	V_high = 0.0F;
-	/* offset variables */
-	/* I1_offset = 0.0F;
-	I2_offset = 0.0F;
-	tmpI1_offset = 0.0F;
-	tmpI2_offset = 0.0F; */
 	/* state view of the pwm */
 	pwm_enable = false;
 	/* idle or power mode*/
-	asked_mode = IDLEMODE;
-	/* we begin to measure the current offset before all */
-	//control_state = OFFSET_ST;
-	/* */
-	/* Iq_max = 2.0;
-	manual_Iq_ref = 0.0F; */
+	request_mode = IDLE_REQ;
 }
 //--------------SETUP FUNCTIONS-------------------------------
 /**
@@ -391,7 +402,15 @@ void setup_routine()
 	scope.connectChannel(I1_low_value, "I1_low_value");
 	scope.connectChannel(I2_low_value, "I2_low_value");
 	scope.connectChannel(I3_low_value, "I3_low_value");
-	//scope.connectChannel(V_high, "V_high");
+
+	scope.connectChannel(Vi_a, "Vi_a");
+	scope.connectChannel(Vi_b, "Vi_b");
+	scope.connectChannel(Vi_c, "Vi_c");
+	scope.connectChannel(duty_a, "duty_a");
+	scope.connectChannel(duty_b, "duty_b");
+	scope.connectChannel(duty_c, "duty_c");
+
+	scope.connectChannel(V_high_filtered, "V_high_f");
     scope.connectChannel(I_high, "I_high_value");
 	// Frequency and angle of PLL
 	scope.connectChannel(grid_w, "w");
@@ -414,10 +433,12 @@ void setup_routine()
 	scope.set_trigger(&mytrigger);
 	scope.set_delay(0.0);
 	scope.start();
+
 	/* Initialize values */
 	//init_filt_and_reg();
 	init_variables();
 	spin.led.turnOn();
+
 	// Declare tasks
 	uint32_t background_task_number = task.createBackground(loop_background_task);
 	uint32_t app_task_number = task.createBackground(application_task);
@@ -427,7 +448,10 @@ void setup_routine()
 	task.startBackground(app_task_number);
 	task.startCritical();
 }
+
 //--------------LOOP FUNCTIONS--------------------------------
+
+/* User interface input task (read characters on serial link) */
 void loop_background_task()
 {
 	// Task content
@@ -436,29 +460,42 @@ void loop_background_task()
 	case 'h':
 		printk("help\n");
 		break;
+	// Operation mode
 	case 'p':
 		printk("power asked\n");
-		asked_mode = POWERMODE;
+		request_mode = POWER_REQ;
 		scope.start();
 		break;
 	case 'i':
 		printk("idle asked\n");
-		asked_mode = IDLEMODE;
+		request_mode = IDLE_REQ;
 		break;
-	case 'r':
-		dump_scope_req = true;
+	// PLL
+	case 'l':
+		if (pll_on) pll_on = false;
+		else (pll_on) = true;
+		printk("PLL toggled %s\n", pll_on ? "ON" : "OFF");
+		break;
+	// Setpoint changes
 	case 'u':
-        duty_cycle += duty_step1; // fine step
+		printk("Voltage setpoint UP\n");
+        Vi_d_setpoint += V_step1; // fine step
         break;
     case 'j':
-        duty_cycle -= duty_step1; // fine step
+		printk("Voltage setpoint DOWN\n");
+        Vi_d_setpoint -= V_step1; // fine step
         break;
     case 'd':
-        duty_cycle += duty_step2; // coarse step
+		printk("Voltage setpoint UP++\n");
+        Vi_d_setpoint += V_step2; // coarse step
         break;
     case 'c':
-        duty_cycle -= duty_step2; // coarse step
+		printk("Voltage setpoint DOWN--\n");
+        Vi_d_setpoint -= V_step2; // coarse step
         break;
+	// Scope
+	case 'r':
+		dump_scope_req = true;
 	case 'q':
 		/* relaunch scope acquisition */
 		scope.start();
@@ -468,8 +505,9 @@ void loop_background_task()
 
 void application_task()
 {
-
-	printk("%.2f|", (double)duty_cycle);
+	printk("R%d S%d|", request_mode, control_state);
+	printk("PLL%d %5.1f|", pll_on, (double)grid_w);
+	printk("Vi* %.2f|", (double)Vi_d_setpoint);
 	printk("%7.2f:", (double)I1_low_value);
 	printk("%7.2f (%4.2f)|", (double)V1_low_value, (double)V1_low_dc);
 	printk("%7.2f:", (double)I2_low_value);
@@ -483,43 +521,41 @@ void application_task()
 		dump_scope_datas(scope);
 		dump_scope_req = false;
 	}
-	/* switch (control_state) {
-	case OFFSET_ST:
-		if (counter_time > (uint32_t)NB_OFFSET) {
-			spin.led.turnOff();
-			I1_offset = -tmpI1_offset / NB_OFFSET;
-			I2_offset = -tmpI2_offset / NB_OFFSET;
-			control_state = IDLE_ST;
-		}
-		break;
-
+	
+	/* Control state change logic, based on mode request. Notice that critical loop can make other changes!*/
+	switch (control_state) {
 	case IDLE_ST:
-		if ((asked_mode == POWERMODE) && (V_high_filtered > V_HIGH_MIN)) {
+		if ((request_mode == POWER_REQ) && (V_high_filtered > V_HIGH_MIN)) {
 			control_state = POWER_ST;
 		}
 		break;
 
 	case POWER_ST:
-		if (asked_mode == IDLEMODE) {
+		if (request_mode == IDLE_REQ) {
 			control_state = IDLE_ST;
 		}
 		break;
 
 	case ERROR_ST:
-		if (asked_mode == IDLEMODE) {
+		if (request_mode == IDLE_REQ) {
 			error_counter = 0;
 			control_state = IDLE_ST;
 		}
 		break;
-	} */
-
-	if (asked_mode == IDLEMODE)
+	}
+	
+	/*LED state logic*/
+	if (control_state == IDLE_ST)
     {
         spin.led.turnOff();
     }
-	else if (asked_mode == POWERMODE)
+	else if (control_state == POWER_ST)
     {
         spin.led.turnOn();
+	}
+	else if (control_state == ERROR_ST)
+    {
+        spin.led.toggle();
 	}
 
 	task.suspendBackgroundMs(250);
@@ -539,25 +575,38 @@ void loop_critical_task()
 	Vg_clarke = Transform::clarke(Vg_abc);
 	Vg_dq = Transform::rotation_to_dqo(Vg_clarke, grid_angle);
 
-	// overcurrent_mngt();
+	overcurrent_mngt();
 
-	switch (asked_mode) {
-	case IDLEMODE:
+	switch (control_state) {
+	case IDLE_ST:
 		stop_pwm_and_reset_states_ifnot();
 		break;
-	case POWERMODE:
+	case ERROR_ST:
+		stop_pwm_and_reset_states_ifnot();
+		break;
+	case POWER_ST:
 		//control_torque();
-		compute_duties();
 		apply_duties();
 		start_pwms_ifnot();
 		break;
 	}
+
+	Vi_dq.d = Vi_d_setpoint;
+	Vi_dq.q = 0.0F;
+	Vi_abc = Transform::to_threephase(Vi_dq, grid_angle);
+	compute_duties();
 
 	if (counter_time % scope_decimation == 0) {
 		Vg_alpha = Vg_clarke.alpha;
 		Vg_beta = Vg_clarke.beta;
 		Vg_d = Vg_dq.d;
 		Vg_q = Vg_dq.q;
+		Vi_a = Vi_abc.a;
+		Vi_b = Vi_abc.b;
+		Vi_c = Vi_abc.c;
+		duty_a = duty_abc.a;
+		duty_b = duty_abc.b;
+		duty_c = duty_abc.c;
 		scope.acquire();
 	}
 }
