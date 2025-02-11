@@ -204,7 +204,10 @@ inline void run_grid_PLL()
 {	
 	if (pll_on) {
 		grid_w = grid_w0 + pi_pll.calculateWithReturn(0, -Vg_dq.q); // -Vq as measurement so that process error = +Vq
-	} // else grid_w stays constant
+	} // else grid_w stays constant at w0
+	else {
+		grid_w = grid_w0;
+	}
 	grid_angle = ot_modulo_2pi(grid_angle + grid_w*Ts);
 }
 /*Read measurements and apply basic filters*/
