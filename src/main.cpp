@@ -18,10 +18,11 @@
  */
 
 /**
- * @brief  OwnVerter Test, derived from FOC Control example
+ * @brief  OwnVerter in Grid Following current control, derived from FOC Control example + Single-phase inverter from Toulouse Hackathon
  * https://github.com/owntech-foundation/examples/blob/v1.0.0-rc/OWNVERTER/FOC_hall_sensor/main.cpp
+ * https://github.com/luizvilla/Core/tree/Hackathon_1_Toulouse/src
  * 
- * @author Pierre Haessig  Jan 2025
+ * @author Pierre Haessig  Jan-Feb 2025
  * @author Régis Ruelland <regis.ruelland@laas.fr>
  * @author Jean Alinei <jean.alinei@laas.fr>
  */
@@ -41,33 +42,39 @@
 void setup_routine(); // Setups the hardware and software of the system
 
 //--------------LOOP FUNCTIONS DECLARATION--------------------
-void loop_background_task(); // Code to be executed in the background task
-void loop_critical_task();   // Code to be executed in real time in the critical
+void user_interface_task(); // Code to be executed in the background task
+void control_task();   // Code to be executed in real time in the critical
 void application_task();
 //--------------USER VARIABLES DECLARATIONS-------------------
 
 static const float32_t AC_CURRENT_LIMIT = 3.0;
 static const float32_t DC_CURRENT_LIMIT = 3.0;
 static const float32_t V_HIGH_MIN = 5.0;       // to start the POWER
+static const float32_t V_DC = 50; // DC voltage supplied, assumed, V
 
 /* Control task period */
 static const float32_t Ts = 100.e-6F;
 static const uint32_t control_task_period = (uint32_t)(Ts * 1.e6F);
 
 /* PLL variables */
+static bool pll_on; // ENABLE/DISABLE grid frequency tracking. If false, w=w0
+static bool pll_synced; // PLL sync state
+static bool phase_ok; // phase error low enough
 const float32_t grid_w0 = 50.0F * 2.0F*PI;
-static float32_t grid_w = grid_w0; // rad/s
-static float32_t grid_angle = 0.0F; // rad/s
-
-// parameters of the PLL PI filter
-static bool pll_on=true; // ENABLE/DISABLE grid frequency tracking. If false, w=w0
-const float32_t grid_Vpk = 20.0F; // V
+// PLL state
+static float32_t grid_w, grid_angle;
+static uint32_t pll_sync_counter;
+// PLL state 
+const uint32_t  PLL_SYNC_COUNTER_TARGET = 100; // count 10 ms at Ts=0.1ms
+const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 2;
+const float32_t PLL_VQ_SYNC_TOLERANCE = 1;// V
+// PLL PI filter and parameters
+const float32_t grid_Vpk = 4.0F; // V. Note: grid voltage measurement gain=4/15
 const float32_t rise_time = 1.0F * 2.0F * PI / grid_w0;
 const float32_t wn = 3.0F / rise_time;
 const float32_t xsi = 0.7F;
 const float32_t Kp_pll = 2 * wn * xsi / grid_Vpk;
 const float32_t Ki_pll = (wn * wn) / grid_Vpk;
-
 static Pid pi_pll;
 static PidParams pi_pll_params; 
 
@@ -76,11 +83,6 @@ static float32_t meas_data;
 static float32_t I1_low_value;
 static float32_t I2_low_value;
 static float32_t I3_low_value;
-/* static float32_t I1_offset;
-static float32_t I2_offset;
-static float32_t tmpI1_offset;
-static float32_t tmpI2_offset;
-static const float32_t NB_OFFSET = 2000.0;*/
 static float32_t V1_low_value;
 static float32_t V2_low_value;
 static float32_t V3_low_value;
@@ -93,32 +95,27 @@ static float32_t V_high;
 static three_phase_t Vg_abc;
 static clarke_t Vg_clarke;
 static three_phase_t Iabc;
+static dqo_t Idq;
 static dqo_t Vg_dq;
 /* Inverter voltages and duty cycle */
 static three_phase_t Vi_abc;
 static dqo_t Vi_dq;
 static three_phase_t duty_abc;
-/*Inverter voltage set point */
-static float32_t Vi_d_setpoint = 0.0; // d channel setpoint, that is amplitude setpoint
-const float32_t V_step1 = 0.1; // Voltage step (V), fine
-const float32_t V_step2 = 0.5; // Voltage step (V), coarse
 
-// static dqo_t Idq;
-// static dqo_t Idq_ref;
+/* Inverter current measurement and set point*/
+static dqo_t Idq_ref;
+static float32_t Id_ref_request; // requested Id_ref
+const float32_t Id_step1 = 0.1; // Current step (A), fine
+const float32_t Id_step2 = 0.5; // Current step (V), coarse
+const float32_t Id_MAX = 2; // Max Id current, to saturate Id_ref  (A)
+const float32_t Vg_ff = 15.0F; // Feedforward grid voltage amplitude (V). Would be = grid_Vpk if not the measurement gain
 
-/* variables used to get static value for scopemimicry */
-// static three_phase_t Iabc_ref;
-/*static float32_t duty_a, duty_b;
-static float32_t Ia_ref;
-static float32_t Ib_ref;*/
-static float32_t Vg_alpha, Vg_beta;
-// static float32_t Iq_meas;
-// static float32_t Iq_ref;
-// static float32_t Iq_max;
-static float32_t Vg_d, Vg_q;
-static float32_t Vi_a, Vi_b, Vi_c;
-static float32_t duty_a, duty_b, duty_c;
-
+/*Current control: Skogestad-IMC tuning assuming that the current transfer is dominated by 1/L.s*/
+const float32_t Tc_current = 5e-3; // closed loop time constant, s
+const float32_t Lfilter = 630e-6; // H
+const float32_t kp_current = Lfilter/Tc_current;
+const float32_t Ti_current = 4*Tc_current;
+static Pid pi_current_d, pi_current_q;
 
 /*V_high filter (5ms lowpass)*/
 static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
@@ -160,13 +157,16 @@ enum Control_state { // LIST OF POSSIBLE OPERATION MODES FOR THE CONVERTER
 enum Control_state control_state;
 
 // Helper mode control variables
-static uint16_t error_counter;
-static bool pwm_enable;
+static uint16_t error_counter; // over current error counter
+static bool over_current; // over_current at an instant
+static bool over_current_event; // memory flag for over_current
+static bool power_ok; // true if POWER mode is fine to run
+static bool pwm_enable; // power legs status
 
-
+/**************************** SCOPE *******************************/
 /*Scope declaration*/
 const uint16_t SCOPE_SIZE = 256;
-ScopeMimicry scope(SCOPE_SIZE, 20);
+ScopeMimicry scope(SCOPE_SIZE, 21);
 static bool dump_scope_req;
 /*Scope decimation (sampling rate reduction from the base 10 kHz control loop frequency)
 - decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
@@ -174,6 +174,74 @@ static bool dump_scope_req;
 */
 const static uint32_t scope_decimation = 2; 
 
+/* extra static variables needed for scopemimicry. TODO: is it needed?! */
+static float32_t Vg_alpha, Vg_beta;
+static float32_t Id_meas, Iq_meas;
+static float32_t Id_ref_actual;
+static float32_t Vg_d, Vg_q;
+static float32_t Vi_a, Vi_b, Vi_c;
+static float32_t duty_a, duty_b, duty_c;
+
+bool mytrigger();
+/* Scope channels and trigger configuration, with 5+6 + 6+2+2 = 21 ch */
+void setup_scope() {
+	// Grid voltages, with dq transforms (5 ch)
+	scope.connectChannel(V1_low_value, "V1_low");
+	scope.connectChannel(V2_low_value, "V2_low");
+	scope.connectChannel(V3_low_value, "V3_low");
+	// scope.connectChannel(Vg_alpha, "TVg_alpha");
+	// scope.connectChannel(Vg_beta, "TVg_beta");
+	scope.connectChannel(Vg_d, "TVg_d");
+	scope.connectChannel(Vg_q, "TVg_q");
+
+	// Currents, with dq transforms, with Id_ref (6 ch)
+	scope.connectChannel(I1_low_value, "I1_low_value");
+	scope.connectChannel(I2_low_value, "I2_low_value");
+	scope.connectChannel(I3_low_value, "I3_low_value");
+	scope.connectChannel(Id_meas, "TId");
+	scope.connectChannel(Iq_meas, "TId");
+	scope.connectChannel(Id_ref_actual, "TId_ref");
+
+	// Inverter (expected) voltage and duty cycles (6 ch)
+	scope.connectChannel(Vi_a, "Vi_a");
+	scope.connectChannel(Vi_b, "Vi_b");
+	scope.connectChannel(Vi_c, "Vi_c");
+	scope.connectChannel(duty_a, "duty_a");
+	scope.connectChannel(duty_b, "duty_b");
+	scope.connectChannel(duty_c, "duty_c");
+
+	// DC V and I (2 ch)
+	scope.connectChannel(V_high_filtered, "V_high_f");
+    scope.connectChannel(I_high, "I_high_value");
+	
+	// Frequency and angle of PLL (2 ch)
+	scope.connectChannel(grid_w, "w");
+	scope.connectChannel(grid_angle, "angle");
+	
+	scope.set_trigger(&mytrigger);
+	scope.set_delay(0.0);
+	scope.start();
+}
+
+/* Acquire one instant of scope measurements, using static variables */
+inline void scope_acquire() {
+	Vg_alpha = Vg_clarke.alpha;
+	Vg_beta = Vg_clarke.beta;
+	Id_meas = Idq.d;
+	Iq_meas = Idq.q;
+	Id_ref_actual = Idq_ref.d;
+	Vg_d = Vg_dq.d;
+	Vg_q = Vg_dq.q;
+	Vi_a = Vi_abc.a;
+	Vi_b = Vi_abc.b;
+	Vi_c = Vi_abc.c;
+	duty_a = duty_abc.a;
+	duty_b = duty_abc.b;
+	duty_c = duty_abc.c;
+	scope.acquire();
+}
+
+/* Scope trigger: at pwm_enable=true */
 bool mytrigger()
 {
 	return (pwm_enable);
@@ -191,27 +259,75 @@ void dump_scope_datas(ScopeMimicry &scope) {
 	printk("end record\n");
 }
 
-/* void init_filt_and_reg(void)
-{
-	pllangle.reset(0.F);
-	vHigh_filter.reset(V_HIGH_MIN);
-	pi_d.reset();
-	pi_q.reset();
-	error_counter = 0;
-} */
+/***************************** PLL ********************************/
 
-inline void run_grid_PLL()
-{	
+/*Init (reset) PLL state variables and PI controller */
+void setup_PLL() {
+	/*State variables*/
+	grid_w = grid_w0; // rad/s
+	grid_angle = 0.0F; // rad
+	pll_on = true;
+	pll_synced = false;
+	phase_ok = false;
+	pll_sync_counter = 0;
+
+    /*PI Controller*/
+    pi_pll_params.Ts = Ts;
+    pi_pll_params.Td = 0.0;
+    pi_pll_params.N = 1;
+    pi_pll_params.Ti = Kp_pll / Ki_pll;
+    pi_pll_params.Kp = Kp_pll;
+    pi_pll_params.lower_bound = -1.0F * grid_w0;
+    pi_pll_params.upper_bound = 1.0F * grid_w0;
+    pi_pll.init(pi_pll_params);
+
+	pi_pll.reset(0.0);
+}
+
+/* Update PLL state and frequency */
+inline void run_grid_PLL() {
 	if (pll_on) {
+		// PLL frequency update
 		grid_w = grid_w0 + pi_pll.calculateWithReturn(0, -Vg_dq.q); // -Vq as measurement so that process error = +Vq
-	} // else grid_w stays constant at w0
+		// PLL status monitor
+		phase_ok = Vg_dq.q < PLL_VQ_SYNC_TOLERANCE && Vg_dq.q > -PLL_VQ_SYNC_TOLERANCE; // instantaneous PLL phase error below tolerance
+		if (!pll_synced) { // UNSYNCED PLL state
+			if (phase_ok) {
+				pll_sync_counter += 1; // accumulate successive phase_ok
+			}
+			else { // phase not ok
+				pll_sync_counter = 0; // reset counter
+			}
+			// PLL sync state update
+			if (pll_sync_counter >= PLL_SYNC_COUNTER_TARGET) {
+				pll_synced = true;
+				pll_sync_counter = 0; // reset counter for SYNCED state
+			}
+		} else { // SYNCED PLL state
+			if (!phase_ok) {
+				pll_sync_counter += 1; // accumulate successive !phase_ok
+			}
+			else { // phase ok
+				pll_sync_counter = 0; // reset counter
+			}
+			// PLL sync state update
+			if (pll_sync_counter >= PLL_UNSYNC_COUNTER_TARGET) {
+				pll_synced = false;
+				pll_sync_counter = 0; // reset counter
+			}
+		}
+	} // PLL OFF: grid_w stays constant at w0
 	else {
 		grid_w = grid_w0;
+		pll_sync_counter = 0;
+		pll_synced = false;
 	}
+	// update angle (always, no matter PLL ON/OFF status)
 	grid_angle = ot_modulo_2pi(grid_angle + grid_w*Ts);
 }
-/*Read measurements and apply basic filters*/
-inline void retrieve_analog_datas()
+
+/* Read measurements, apply basic filters and fill three-phase structures */
+inline void retrieve_analog_measurements()
 {
 	meas_data = shield.sensors.getLatestValue(I1_LOW);
 	if (meas_data != NO_VALUE) {
@@ -274,51 +390,66 @@ inline void retrieve_analog_datas()
 	V3_low_value -= V3_low_dc;
 }
 
-/*Monitor currents and go to ERROR_ST if needed. Timed out by error_counter > 2*/
-inline void overcurrent_mngt()
-{
+/* Fill three-phase measurement structures, including dq transform with grid_angle */
+inline void process_3ph_measurements() {
+	Iabc.a = I1_low_value;
+	Iabc.b = I2_low_value;
+	Iabc.c = I3_low_value;
+	Idq = Transform::to_dqo(Iabc, grid_angle);
+
+	Vg_abc.a = V1_low_value;
+	Vg_abc.b = V2_low_value;
+	Vg_abc.c = V3_low_value;
+	Vg_clarke = Transform::clarke(Vg_abc);
+	Vg_dq = Transform::rotation_to_dqo(Vg_clarke, grid_angle);
+}
+
+/* Monitor currents and return true if too high during successive instants */
+inline bool overcurrent_monitor() {
 	if (I1_low_value > AC_CURRENT_LIMIT || I1_low_value < -AC_CURRENT_LIMIT ||
 	    I2_low_value > AC_CURRENT_LIMIT || I2_low_value < -AC_CURRENT_LIMIT ||
 	    I_high > DC_CURRENT_LIMIT) {
 		error_counter++;
 	}
 	if (error_counter > 2) {
-		control_state = ERROR_ST;
+		return true;
+	} else {
+		return false;
 	}
 }
 
-inline void stop_pwm_and_reset_states_ifnot()
-{
-	if (pwm_enable == true) {
-		shield.power.stop(ALL);
-		// reset filters and pid
-		//init_filt_and_reg();
-		pwm_enable = false;
-	}
-}
 
-/* inline void control_torque()
-{
-	angle_4_control = angle_filtered;
-	Idq_ref.q = manual_Iq_ref;
-	if (Idq_ref.q > Iq_max) {
-		Idq_ref.q = Iq_max;
-	}
-	if (Idq_ref.q < -Iq_max) {
-		Idq_ref.q = -Iq_max;
-	}
+/* Setup current control */
+void setup_control() {
+	pi_current_d = controlLibFactory.pid(Ts, kp_current, Ti_current, 0.0, 0.0, V_DC-Vg_ff, -V_DC-Vg_ff);
+	pi_current_q = controlLibFactory.pid(Ts, kp_current, Ti_current, 0.0, 0.0, V_DC, -V_DC);
+
 	Idq_ref.d = 0.0F;
-	Iabc.a = I1_low_value;
-	Iabc.b = I2_low_value;
-	Iabc.c = -(Iabc.a + Iabc.b);
-	Idq = Transform::to_dqo(Iabc, angle_4_control);
-	Vdq.d = pi_d.calculateWithReturn(Idq_ref.d, Idq.d);
-	Vdq.q = pi_q.calculateWithReturn(Idq_ref.q, Idq.q);
-	Vdq.o = 0.0F;
-	Vabc = Transform::to_threephase(Vdq, angle_4_control);
-} */
+	Idq_ref.q = 0.0F;
+	Id_ref_request = 0.0F;
+}
 
-/* Convert Vi_abc voltages to duty cycle using Vdc inverse, including saturations*/
+/*Inverter current control: computes Vi_dq and Vi_abc*/
+inline void control_current() {
+	// Set point saturation
+	Idq_ref.d = Id_ref_request;
+	if (Idq_ref.q > Id_MAX) {
+		Idq_ref.q = Id_MAX;
+	}
+	if (Idq_ref.q < -Id_MAX) {
+		Idq_ref.q = -Id_MAX;
+	}
+	Idq_ref.q = 0.0F;
+
+	// DQ PI control, with grid voltage feed forward:
+	Vi_dq.d = pi_current_d.calculateWithReturn(Idq_ref.d, Idq.d) + Vg_ff;
+	Vi_dq.q = pi_current_q.calculateWithReturn(Idq_ref.q, Idq.q);
+	Vi_dq.o = 0.0F;
+	// back to three-phase:
+	Vi_abc = Transform::to_threephase(Vi_dq, grid_angle);
+}
+
+/* Convert Vi_abc voltages (assumed in [-Vdc/2,+Vdc/2]) to duty cycles, including saturations*/
 inline float32_t voltage_to_duty(float32_t Vleg, float32_t inverse_Vhigh)
 {
 	static float32_t duty_raw;
@@ -334,6 +465,7 @@ inline float32_t voltage_to_duty(float32_t Vleg, float32_t inverse_Vhigh)
 	}
 }
 
+/* Compute duty_abc from Vi_abc and V_high_filtered*/
 inline void compute_duties()
 {	
 	if (V_high_filtered > V_HIGH_MIN ) {
@@ -355,13 +487,24 @@ inline void apply_duties()
 	shield.power.setDutyCycle(LEG3, duty_abc.c);
 }
 
-void start_pwms_ifnot()
+/* Power-on Legs' PWM if not already powered */
+inline void start_pwms_ifnot()
 {
 	if (!pwm_enable) {
 		pwm_enable = true;
 		shield.power.start(ALL);
 	}
 }
+
+inline void stop_pwm_and_reset_states_ifnot()
+{
+	if (pwm_enable == true) {
+		shield.power.stop(ALL);
+		// TODO: reset filters and pid ?
+		pwm_enable = false;
+	}
+}
+
 
 void init_variables()
 {	
@@ -375,6 +518,9 @@ void init_variables()
 	V_high = 0.0F;
 	/* state view of the pwm */
 	pwm_enable = false;
+	over_current = false;
+	over_current_event = false;
+	error_counter = 0;
 	/* idle or power mode*/
 	request_mode = IDLE_REQ;
 }
@@ -385,69 +531,30 @@ void init_variables()
  * and/or tasks. In this example, we setup the version of the spin board and a
  * background task. The critical task is defined but not started.
  */
+
+
 void setup_routine()
 {
 	// Setup the hardware first
 	shield.power.initBuck(ALL);
 	shield.sensors.enableDefaultOwnverterSensors();
 
-	// scope configuration
-	scope.connectChannel(V1_low_value, "V1_low");
-	scope.connectChannel(V2_low_value, "V2_low");
-	scope.connectChannel(V3_low_value, "V3_low");
-	// Clarke and Park transformed voltages
-	scope.connectChannel(Vg_alpha, "TVg_alpha");
-	scope.connectChannel(Vg_beta, "TVg_beta");
-	scope.connectChannel(Vg_d, "TVg_d");
-	scope.connectChannel(Vg_q, "TVg_q");
-	// scope.connectChannel(V2_low_dc, "TV2_low_dc");
-	// scope.connectChannel(V3_low_dc, "TV3_low_dc");
-	scope.connectChannel(I1_low_value, "I1_low_value");
-	scope.connectChannel(I2_low_value, "I2_low_value");
-	scope.connectChannel(I3_low_value, "I3_low_value");
-
-	scope.connectChannel(Vi_a, "Vi_a");
-	scope.connectChannel(Vi_b, "Vi_b");
-	scope.connectChannel(Vi_c, "Vi_c");
-	scope.connectChannel(duty_a, "duty_a");
-	scope.connectChannel(duty_b, "duty_b");
-	scope.connectChannel(duty_c, "duty_c");
-
-	scope.connectChannel(V_high_filtered, "V_high_f");
-    scope.connectChannel(I_high, "I_high_value");
-	// Frequency and angle of PLL
-	scope.connectChannel(grid_w, "w");
-	scope.connectChannel(grid_angle, "angle");
-
-
-	/*PLL setup*/
-	// parameters of the pll pi controller
-    pi_pll_params.Ts = Ts;
-    pi_pll_params.Td = 0.0;
-    pi_pll_params.N = 1;
-    pi_pll_params.Ti = Kp_pll / Ki_pll;
-    pi_pll_params.Kp = Kp_pll;
-    pi_pll_params.lower_bound = -1.0F * grid_w0;
-    pi_pll_params.upper_bound = 1.0F * grid_w0;
-
-    pi_pll.init(pi_pll_params);
-    pi_pll.reset(0.0);
-	
-	scope.set_trigger(&mytrigger);
-	scope.set_delay(0.0);
-	scope.start();
+	setup_scope();
 
 	/* Initialize values */
-	//init_filt_and_reg();
 	init_variables();
 	spin.led.turnOn();
 
+	/*PLL setup*/
+	setup_PLL();
+	setup_control();
+
 	// Declare tasks
-	uint32_t background_task_number = task.createBackground(loop_background_task);
+	uint32_t user_interface_task_number = task.createBackground(user_interface_task);
 	uint32_t app_task_number = task.createBackground(application_task);
-	task.createCritical(loop_critical_task, control_task_period);
+	task.createCritical(control_task, control_task_period);
 	// Finally, start tasks
-	task.startBackground(background_task_number);
+	task.startBackground(user_interface_task_number);
 	task.startBackground(app_task_number);
 	task.startCritical();
 }
@@ -455,7 +562,7 @@ void setup_routine()
 //--------------LOOP FUNCTIONS--------------------------------
 
 /* User interface input task (read characters on serial link) */
-void loop_background_task()
+void user_interface_task()
 {
 	// Task content
 	received_serial_char = console_getchar();
@@ -473,28 +580,28 @@ void loop_background_task()
 		printk("idle asked\n");
 		request_mode = IDLE_REQ;
 		break;
-	// PLL
+	// PLL toggle
 	case 'l':
-		if (pll_on) pll_on = false;
-		else (pll_on) = true;
+		if (pll_on) {pll_on = false;}
+		else {pll_on = true;}
 		printk("PLL toggled %s\n", pll_on ? "ON" : "OFF");
 		break;
 	// Setpoint changes
 	case 'u':
-		printk("Voltage setpoint UP\n");
-        Vi_d_setpoint += V_step1; // fine step
+		printk("Current setpoint UP\n");
+        Id_ref_request += Id_step1; // fine step
         break;
     case 'j':
-		printk("Voltage setpoint DOWN\n");
-        Vi_d_setpoint -= V_step1; // fine step
+		printk("Current setpoint DOWN\n");
+        Id_ref_request -= Id_step1; // fine step
         break;
     case 'd':
-		printk("Voltage setpoint UP++\n");
-        Vi_d_setpoint += V_step2; // coarse step
+		printk("Current setpoint UP++\n");
+        Id_ref_request += Id_step2; // coarse step
         break;
     case 'c':
-		printk("Voltage setpoint DOWN--\n");
-        Vi_d_setpoint -= V_step2; // coarse step
+		printk("Current setpoint DOWN--\n");
+        Id_ref_request -= Id_step2; // coarse step
         break;
 	// Scope
 	case 'r':
@@ -506,45 +613,21 @@ void loop_background_task()
 	}
 }
 
-void application_task()
-{
+/* Applicatino utputs: status logs, scope dump and LED*/
+void application_task() {
 	printk("R%d S%d|", request_mode, control_state);
-	printk("PLL%d %5.1f|", pll_on, (double)grid_w);
-	printk("Vi* %.2f|", (double)Vi_d_setpoint);
-	printk("%7.2f:", (double)I1_low_value);
-	printk("%7.2f (%4.2f)|", (double)V1_low_value, (double)V1_low_dc);
-	printk("%7.2f:", (double)I2_low_value);
-	printk("%7.2f (%4.2f)|", (double)V2_low_value, (double)V2_low_dc);
-	printk("%7.2f:", (double)I3_low_value);
-	printk("%7.2f (%4.2f)|", (double)V3_low_value, (double)V3_low_dc);
-	printk("%7.2f:", (double)I_high);
-	printk("%7.2f\n", (double)V_high);
+	if (over_current_event) {
+		printk("OC event!|");
+	}
+	printk("PLL%d S%d %5.1f|", pll_on, pll_synced, (double)grid_w);
+	printk("Id* %.2f|", (double)Id_ref_request);
+	printk("Idq %7.2f,%7.2f|", (double)Idq.d, (double)Idq.d);
+	printk("Vdc,Idc %7.2f,%7.2f", (double)V_high, (double)I_high);
+	printk("\n");
 
 	if (dump_scope_req) {
 		dump_scope_datas(scope);
 		dump_scope_req = false;
-	}
-	
-	/* Control state change logic, based on mode request. Notice that critical loop can make other changes!*/
-	switch (control_state) {
-	case IDLE_ST:
-		if ((request_mode == POWER_REQ) && (V_high_filtered > V_HIGH_MIN)) {
-			control_state = POWER_ST;
-		}
-		break;
-
-	case POWER_ST:
-		if (request_mode == IDLE_REQ) {
-			control_state = IDLE_ST;
-		}
-		break;
-
-	case ERROR_ST:
-		if (request_mode == IDLE_REQ) {
-			error_counter = 0;
-			control_state = IDLE_ST;
-		}
-		break;
 	}
 	
 	/*LED state logic*/
@@ -564,59 +647,67 @@ void application_task()
 	task.suspendBackgroundMs(250);
 }
 
-void loop_critical_task()
-{
+/* Inverter control task (run at every Ts second) */
+void control_task() {
 	counter_time++;
 	counter_time_f = counter_time*Ts;
 
-	retrieve_analog_datas();
-	run_grid_PLL();
-	Vg_abc.a = V1_low_value;
-	Vg_abc.b = V2_low_value;
-	Vg_abc.c = V3_low_value;
-	// Transform voltage
-	Vg_clarke = Transform::clarke(Vg_abc);
-	Vg_dq = Transform::rotation_to_dqo(Vg_clarke, grid_angle);
+	// Signal processing operations: measurements, monitoring and PLL
+	run_grid_PLL(); // Note: chicken and egg problem about which angle to use to Park-transform Vgrid and which Vg.q to use for PLL
+	retrieve_analog_measurements();
+	process_3ph_measurements();
+	over_current = overcurrent_monitor();
+	if (over_current) {over_current_event = true;}
 
-	overcurrent_mngt();
-
+	// State change logic
+	power_ok =  (V_high_filtered > V_HIGH_MIN) && pll_synced && !over_current;
 	switch (control_state) {
-	case IDLE_ST:
-		stop_pwm_and_reset_states_ifnot();
-		break;
-	case ERROR_ST:
-		stop_pwm_and_reset_states_ifnot();
-		break;
-	case POWER_ST:
-		//control_torque();
-		apply_duties();
-		start_pwms_ifnot();
-		break;
+		case IDLE_ST:
+			if ((request_mode == POWER_REQ) && power_ok) {
+				control_state = POWER_ST;
+			}
+			break;
+		case POWER_ST:
+			if (!power_ok) {
+				control_state = ERROR_ST;
+			} else if (request_mode == IDLE_REQ) {
+				control_state = IDLE_ST;
+			}
+			break;
+		case ERROR_ST:
+			if (request_mode == IDLE_REQ) {
+				// reset error flags and counters when going to IDLE
+				error_counter = 0;
+				over_current_event = false;
+				control_state = IDLE_ST;
+			}
+			break;
 	}
 
-	Vi_dq.d = Vi_d_setpoint;
-	Vi_dq.q = 0.0F;
-	Vi_abc = Transform::to_threephase(Vi_dq, grid_angle);
-	compute_duties();
+	// State action logic
+	switch (control_state) {
+		case IDLE_ST:
+			stop_pwm_and_reset_states_ifnot();
+			break;
+		case ERROR_ST:
+			stop_pwm_and_reset_states_ifnot();
+			break;
+		case POWER_ST:
+			control_current();
+			compute_duties();
+			apply_duties();
+			start_pwms_ifnot();
+			break;
+	}
 
+	/*Scope variables capture*/
 	if (counter_time % scope_decimation == 0) {
-		Vg_alpha = Vg_clarke.alpha;
-		Vg_beta = Vg_clarke.beta;
-		Vg_d = Vg_dq.d;
-		Vg_q = Vg_dq.q;
-		Vi_a = Vi_abc.a;
-		Vi_b = Vi_abc.b;
-		Vi_c = Vi_abc.c;
-		duty_a = duty_abc.a;
-		duty_b = duty_abc.b;
-		duty_c = duty_abc.c;
-		scope.acquire();
+		scope_acquire();
 	}
 }
 
 int main(void)
 {
 	setup_routine();
-
 	return 0;
 }
