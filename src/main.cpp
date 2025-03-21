@@ -66,7 +66,7 @@ static float32_t grid_w, grid_angle;
 static uint32_t pll_sync_counter;
 // PLL state 
 const uint32_t  PLL_SYNC_COUNTER_TARGET = 100; // count 10 ms at Ts=0.1ms
-const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 2;
+const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 10; // count 1 ms
 const float32_t PLL_VQ_SYNC_TOLERANCE = 1;// V
 // PLL PI filter and parameters
 const float32_t grid_Vpk = 4.0F; // V. Note: grid voltage measurement gain=4/15
@@ -160,6 +160,8 @@ enum Control_state control_state;
 static uint16_t error_counter; // over current error counter
 static bool over_current; // over_current at an instant
 static bool over_current_event; // memory flag for over_current
+static bool V_dc_low_event; // memory flag for low V_high event
+static bool pll_unsync_event;
 static bool power_ok; // true if POWER mode is fine to run
 static bool pwm_enable; // power legs status
 
@@ -244,7 +246,7 @@ inline void scope_acquire() {
 /* Scope trigger: at pwm_enable=true */
 bool mytrigger()
 {
-	return (pwm_enable);
+	return (pll_unsync_event);
 	//return true;
 	//return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
@@ -520,6 +522,8 @@ void init_variables()
 	pwm_enable = false;
 	over_current = false;
 	over_current_event = false;
+	V_dc_low_event = false;
+	pll_unsync_event = false;
 	error_counter = 0;
 	/* idle or power mode*/
 	request_mode = IDLE_REQ;
@@ -615,9 +619,20 @@ void user_interface_task()
 
 /* Applicatino utputs: status logs, scope dump and LED*/
 void application_task() {
-	printk("R%d S%d|", request_mode, control_state);
-	if (over_current_event) {
-		printk("OC event!|");
+	printk("R%d S%d POK%d|", request_mode, control_state, power_ok);
+	// error cause events:
+	if (over_current_event || V_dc_low_event || pll_unsync_event) {
+		printk("Err:");
+		if (over_current_event) {
+			printk("OC ");
+		}
+		if (V_dc_low_event) {
+			printk("VDC ");
+		}
+		if (pll_unsync_event) {
+			printk("PLL");
+		}
+		printk("|");
 	}
 	printk("PLL%d S%d %5.1f|", pll_on, pll_synced, (double)grid_w);
 	printk("Id* %.2f|", (double)Id_ref_request);
@@ -657,10 +672,13 @@ void control_task() {
 	retrieve_analog_measurements();
 	process_3ph_measurements();
 	over_current = overcurrent_monitor();
+	// Raise memorized flags on error generating events:
 	if (over_current) {over_current_event = true;}
+	if (V_high_filtered < V_HIGH_MIN) {V_dc_low_event = true;}
+	if (!pll_synced) {pll_unsync_event = true;}
 
 	// State change logic
-	power_ok =  (V_high_filtered > V_HIGH_MIN) && pll_synced && !over_current;
+	power_ok =  (V_high_filtered >= V_HIGH_MIN) && pll_synced && !over_current;
 	switch (control_state) {
 		case IDLE_ST:
 			if ((request_mode == POWER_REQ) && power_ok) {
@@ -679,6 +697,8 @@ void control_task() {
 				// reset error flags and counters when going to IDLE
 				error_counter = 0;
 				over_current_event = false;
+				V_dc_low_event = false;
+				pll_unsync_event = false;
 				control_state = IDLE_ST;
 			}
 			break;
