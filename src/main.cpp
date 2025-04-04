@@ -55,19 +55,22 @@ static const float32_t V_DC = 50; // DC voltage supplied, assumed, V
 /* Control task period */
 static const float32_t Ts = 100.e-6F;
 static const uint32_t control_task_period = (uint32_t)(Ts * 1.e6F);
+static bool inside_control_task = false;
 
 /* PLL variables */
 static bool pll_on; // ENABLE/DISABLE grid frequency tracking. If false, w=w0
 static bool pll_synced; // PLL sync state
 static bool phase_ok; // phase error low enough
+static bool freq_ok; // frequency deviation around nominal low enough
 const float32_t grid_w0 = 50.0F * 2.0F*PI;
 // PLL state
-static float32_t grid_w, grid_angle;
+static float32_t grid_w, grid_deltaw, grid_angle;
 static uint32_t pll_sync_counter;
 // PLL state 
 const uint32_t  PLL_SYNC_COUNTER_TARGET = 100; // count 10 ms at Ts=0.1ms
 const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 10; // count 1 ms
-const float32_t PLL_VQ_SYNC_TOLERANCE = 1;// V
+const float32_t PLL_VQ_SYNC_TOLERANCE = 0.5;// V
+const float32_t PLL_DELTAW_SYNC_TOLERANCE = 50;// deviation tolerance from w0, rad/s
 // PLL PI filter and parameters
 const float32_t grid_Vpk = 4.0F; // V. Note: grid voltage measurement gain=4/15
 const float32_t rise_time = 1.0F * 2.0F * PI / grid_w0;
@@ -168,13 +171,15 @@ static bool pwm_enable; // power legs status
 /**************************** SCOPE *******************************/
 /*Scope declaration*/
 const uint16_t SCOPE_SIZE = 256;
-ScopeMimicry scope(SCOPE_SIZE, 21);
+ScopeMimicry scope(SCOPE_SIZE, 13);
 static bool dump_scope_req;
 /*Scope decimation (sampling rate reduction from the base 10 kHz control loop frequency)
 - decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
 - decimation = 10 -> 1ms sampling -> 512 ms capture (25 periods)
 */
 const static uint32_t scope_decimation = 2; 
+const float32_t SCOPE_PRETRIG = 0.2; // record 20% data before trigger
+static uint16_t scope_acquire_status; // return status of scope.acquire(): 0 before trig, 1 after trig, 2 when acq is finished
 
 /* extra static variables needed for scopemimicry. TODO: is it needed?! */
 static float32_t Vg_alpha, Vg_beta;
@@ -183,50 +188,52 @@ static float32_t Id_ref_actual;
 static float32_t Vg_d, Vg_q;
 static float32_t Vi_a, Vi_b, Vi_c;
 static float32_t duty_a, duty_b, duty_c;
+static float32_t pll_unsync_event_f;
 
 bool mytrigger();
-/* Scope channels and trigger configuration, with 5+6 + 6+2+2 = 21 ch */
+/* Scope channels and trigger configuration, with 4+4 + 2+0+3 = 13 ch */
 void setup_scope() {
-	// Grid voltages, with dq transforms (5 ch)
+	// Grid voltages, with dq transforms (5 ch) -> 4
 	scope.connectChannel(V1_low_value, "V1_low");
 	scope.connectChannel(V2_low_value, "V2_low");
-	scope.connectChannel(V3_low_value, "V3_low");
+	//scope.connectChannel(V3_low_value, "V3_low");
 	// scope.connectChannel(Vg_alpha, "TVg_alpha");
 	// scope.connectChannel(Vg_beta, "TVg_beta");
 	scope.connectChannel(Vg_d, "TVg_d");
 	scope.connectChannel(Vg_q, "TVg_q");
 
-	// Currents, with dq transforms, with Id_ref (6 ch)
+	// Currents, with dq transforms, with Id_ref (6 ch) -> 4
 	scope.connectChannel(I1_low_value, "I1_low_value");
-	scope.connectChannel(I2_low_value, "I2_low_value");
-	scope.connectChannel(I3_low_value, "I3_low_value");
+	//scope.connectChannel(I2_low_value, "I2_low_value");
+	//scope.connectChannel(I3_low_value, "I3_low_value");
 	scope.connectChannel(Id_meas, "TId");
-	scope.connectChannel(Iq_meas, "TId");
+	scope.connectChannel(Iq_meas, "TIq");
 	scope.connectChannel(Id_ref_actual, "TId_ref");
 
-	// Inverter (expected) voltage and duty cycles (6 ch)
+	// Inverter (expected) voltage and duty cycles (6 ch) -> 2
 	scope.connectChannel(Vi_a, "Vi_a");
-	scope.connectChannel(Vi_b, "Vi_b");
-	scope.connectChannel(Vi_c, "Vi_c");
+	//scope.connectChannel(Vi_b, "Vi_b");
+	//scope.connectChannel(Vi_c, "Vi_c");
 	scope.connectChannel(duty_a, "duty_a");
-	scope.connectChannel(duty_b, "duty_b");
-	scope.connectChannel(duty_c, "duty_c");
+	//scope.connectChannel(duty_b, "duty_b");
+	//scope.connectChannel(duty_c, "duty_c");
 
-	// DC V and I (2 ch)
-	scope.connectChannel(V_high_filtered, "V_high_f");
-    scope.connectChannel(I_high, "I_high_value");
+	// DC V and I (2 ch) -> 0
+	//scope.connectChannel(V_high_filtered, "V_high_f");
+    //scope.connectChannel(I_high, "I_high_value");
 	
-	// Frequency and angle of PLL (2 ch)
+	// Frequency, status and angle of PLL (3 ch)
 	scope.connectChannel(grid_w, "w");
+	scope.connectChannel(pll_unsync_event_f, "PLL unsync event");
 	scope.connectChannel(grid_angle, "angle");
 	
 	scope.set_trigger(&mytrigger);
-	scope.set_delay(0.0);
+	scope.set_pretrig_ratio(SCOPE_PRETRIG);
 	scope.start();
 }
 
 /* Acquire one instant of scope measurements, using static variables */
-inline void scope_acquire() {
+u_int16_t scope_acquire() {
 	Vg_alpha = Vg_clarke.alpha;
 	Vg_beta = Vg_clarke.beta;
 	Id_meas = Idq.d;
@@ -240,13 +247,16 @@ inline void scope_acquire() {
 	duty_a = duty_abc.a;
 	duty_b = duty_abc.b;
 	duty_c = duty_abc.c;
-	scope.acquire();
+	pll_unsync_event_f = pll_unsync_event ? 10.0 : 0;
+	return scope.acquire();
 }
 
 /* Scope trigger: at pwm_enable=true */
 bool mytrigger()
-{
-	return (pll_unsync_event);
+{	
+	//return inside_control_task;
+	return pll_unsync_event;
+	//return (control_state == POWER_ST);
 	//return true;
 	//return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
@@ -290,14 +300,17 @@ void setup_PLL() {
 inline void run_grid_PLL() {
 	if (pll_on) {
 		// PLL frequency update
-		grid_w = grid_w0 + pi_pll.calculateWithReturn(0, -Vg_dq.q); // -Vq as measurement so that process error = +Vq
+		grid_deltaw = pi_pll.calculateWithReturn(0, -Vg_dq.q); // -Vq as measurement so that process error = +Vq
+		grid_w = grid_w0 + grid_deltaw;
 		// PLL status monitor
 		phase_ok = Vg_dq.q < PLL_VQ_SYNC_TOLERANCE && Vg_dq.q > -PLL_VQ_SYNC_TOLERANCE; // instantaneous PLL phase error below tolerance
+		freq_ok = grid_deltaw < PLL_DELTAW_SYNC_TOLERANCE && grid_deltaw > -PLL_DELTAW_SYNC_TOLERANCE;
+
 		if (!pll_synced) { // UNSYNCED PLL state
-			if (phase_ok) {
+			if (phase_ok && freq_ok) {
 				pll_sync_counter += 1; // accumulate successive phase_ok
 			}
-			else { // phase not ok
+			else { // phase || freq not ok
 				pll_sync_counter = 0; // reset counter
 			}
 			// PLL sync state update
@@ -306,10 +319,10 @@ inline void run_grid_PLL() {
 				pll_sync_counter = 0; // reset counter for SYNCED state
 			}
 		} else { // SYNCED PLL state
-			if (!phase_ok) {
+			if (!phase_ok || !freq_ok) {
 				pll_sync_counter += 1; // accumulate successive !phase_ok
 			}
-			else { // phase ok
+			else { // phase && freq ok
 				pll_sync_counter = 0; // reset counter
 			}
 			// PLL sync state update
@@ -572,17 +585,33 @@ void user_interface_task()
 	received_serial_char = console_getchar();
 	switch (received_serial_char) {
 	case 'h':
-		printk("help\n");
+		printk("Command help\n");
+		printk("- p/i: Request Power/Idle mode change\n");
+		printk("- a:   Clear (acknowledge) power error flags\n");
+		printk("- l:   Toggle PLL ON/OFF\n");
+		printk("- u/j: Increase/Decrease current reference by fine step (%.1f)\n", (double)Id_step1);
+		printk("- d/c: Increase/Decrease current reference by large step (%.1f)\n", (double)Id_step2);
+		printk("- r:   Retreive latest scope data\n");
+		printk("- q:   Relaunch scope acquisition\n");
 		break;
 	// Operation mode
 	case 'p':
 		printk("power asked\n");
 		request_mode = POWER_REQ;
-		scope.start();
+		//scope.start();
 		break;
 	case 'i':
 		printk("idle asked\n");
 		request_mode = IDLE_REQ;
+		break;
+	// Clear (acknowledge) power error flags
+	case 'a':
+		printk("Clearing power error flags\n");
+		// TODO: put these 4 lines in a "clear_error_flag" function
+		error_counter = 0;
+		over_current_event = false;
+		V_dc_low_event = false;
+		pll_unsync_event = false;
 		break;
 	// PLL toggle
 	case 'l':
@@ -601,17 +630,18 @@ void user_interface_task()
         break;
     case 'd':
 		printk("Current setpoint UP++\n");
-        Id_ref_request += Id_step2; // coarse step
+        Id_ref_request += Id_step2; // large step
         break;
     case 'c':
 		printk("Current setpoint DOWN--\n");
-        Id_ref_request -= Id_step2; // coarse step
+        Id_ref_request -= Id_step2; // large step
         break;
 	// Scope
 	case 'r':
 		dump_scope_req = true;
+		break; // WAS MISSING: BUG!!!!
 	case 'q':
-		/* relaunch scope acquisition */
+		printk("Relaunch scope acquisition\n");
 		scope.start();
 		break;
 	}
@@ -619,7 +649,7 @@ void user_interface_task()
 
 /* Applicatino utputs: status logs, scope dump and LED*/
 void application_task() {
-	printk("R%d S%d POK%d|", request_mode, control_state, power_ok);
+	printk("Req%d St%d POK%d Sco%d|", request_mode, control_state, power_ok, scope_acquire_status);
 	// error cause events:
 	if (over_current_event || V_dc_low_event || pll_unsync_event) {
 		printk("Err:");
@@ -664,6 +694,7 @@ void application_task() {
 
 /* Inverter control task (run at every Ts second) */
 void control_task() {
+	inside_control_task = true;
 	counter_time++;
 	counter_time_f = counter_time*Ts;
 
@@ -722,8 +753,9 @@ void control_task() {
 
 	/*Scope variables capture*/
 	if (counter_time % scope_decimation == 0) {
-		scope_acquire();
+		scope_acquire_status = scope_acquire();
 	}
+	inside_control_task = false;
 }
 
 int main(void)
