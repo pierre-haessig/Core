@@ -69,11 +69,11 @@ static uint32_t pll_sync_counter;
 // PLL state 
 const uint32_t  PLL_SYNC_COUNTER_TARGET = 100; // count 10 ms at Ts=0.1ms
 const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 10; // count 1 ms
-const float32_t PLL_VQ_SYNC_TOLERANCE = 0.5;// V
+const float32_t PLL_VQ_SYNC_TOLERANCE = 1.0;// V, larger tolerance due to voltage noise
 const float32_t PLL_DELTAW_SYNC_TOLERANCE = 50;// deviation tolerance from w0, rad/s
 // PLL PI filter and parameters
 const float32_t grid_Vpk = 4.0F; // V. Note: grid voltage measurement gain=4/15
-const float32_t rise_time = 1.0F * 2.0F * PI / grid_w0;
+const float32_t rise_time = 3.0F * 2.0F * PI / grid_w0; // slower PLL: rise time 1->3 periods
 const float32_t wn = 3.0F / rise_time;
 const float32_t xsi = 0.7F;
 const float32_t Kp_pll = 2 * wn * xsi / grid_Vpk;
@@ -110,7 +110,7 @@ static dqo_t Idq_ref;
 static float32_t Id_ref_request; // requested Id_ref
 const float32_t Id_step1 = 0.1; // Current step (A), fine
 const float32_t Id_step2 = 0.5; // Current step (V), coarse
-const float32_t Id_MAX = 2; // Max Id current, to saturate Id_ref  (A)
+const float32_t Id_MAX = 2.0; // Max Id current, to saturate Id_ref  (A)
 const float32_t Vg_ff = 15.0F; // Feedforward grid voltage amplitude (V). Would be = grid_Vpk if not the measurement gain
 
 /*Current control: Skogestad-IMC tuning assuming that the current transfer is dominated by 1/L.s*/
@@ -171,7 +171,7 @@ static bool pwm_enable; // power legs status
 /**************************** SCOPE *******************************/
 /*Scope declaration*/
 const uint16_t SCOPE_SIZE = 256;
-ScopeMimicry scope(SCOPE_SIZE, 13);
+ScopeMimicry scope(SCOPE_SIZE, 18);
 static bool dump_scope_req;
 /*Scope decimation (sampling rate reduction from the base 10 kHz control loop frequency)
 - decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
@@ -189,42 +189,44 @@ static float32_t Vg_d, Vg_q;
 static float32_t Vi_a, Vi_b, Vi_c;
 static float32_t duty_a, duty_b, duty_c;
 static float32_t pll_unsync_event_f;
+static float32_t over_current_event_f;
 
 bool mytrigger();
-/* Scope channels and trigger configuration, with 4+4 + 2+0+3 = 13 ch */
+/* Scope channels and trigger configuration, with 4+6 + 4+0+4 = 18 ch */
 void setup_scope() {
 	// Grid voltages, with dq transforms (5 ch) -> 4
 	scope.connectChannel(V1_low_value, "V1_low");
 	scope.connectChannel(V2_low_value, "V2_low");
-	//scope.connectChannel(V3_low_value, "V3_low");
+	// scope.connectChannel(V3_low_value, "V3_low");
 	// scope.connectChannel(Vg_alpha, "TVg_alpha");
 	// scope.connectChannel(Vg_beta, "TVg_beta");
 	scope.connectChannel(Vg_d, "TVg_d");
 	scope.connectChannel(Vg_q, "TVg_q");
 
-	// Currents, with dq transforms, with Id_ref (6 ch) -> 4
+	// Currents, with dq transforms, with Id_ref (6 ch)
 	scope.connectChannel(I1_low_value, "I1_low_value");
-	//scope.connectChannel(I2_low_value, "I2_low_value");
-	//scope.connectChannel(I3_low_value, "I3_low_value");
+	scope.connectChannel(I2_low_value, "I2_low_value");
+	scope.connectChannel(I3_low_value, "I3_low_value");
 	scope.connectChannel(Id_meas, "TId");
 	scope.connectChannel(Iq_meas, "TIq");
 	scope.connectChannel(Id_ref_actual, "TId_ref");
 
-	// Inverter (expected) voltage and duty cycles (6 ch) -> 2
+	// Inverter (expected) voltage and duty cycles (6 ch) -> 4
 	scope.connectChannel(Vi_a, "Vi_a");
-	//scope.connectChannel(Vi_b, "Vi_b");
+	scope.connectChannel(Vi_b, "Vi_b");
 	//scope.connectChannel(Vi_c, "Vi_c");
 	scope.connectChannel(duty_a, "duty_a");
-	//scope.connectChannel(duty_b, "duty_b");
+	scope.connectChannel(duty_b, "duty_b");
 	//scope.connectChannel(duty_c, "duty_c");
 
 	// DC V and I (2 ch) -> 0
 	//scope.connectChannel(V_high_filtered, "V_high_f");
     //scope.connectChannel(I_high, "I_high_value");
 	
-	// Frequency, status and angle of PLL (3 ch)
+	// Frequency, status and angle of PLL + OC event (4 ch)
 	scope.connectChannel(grid_w, "w");
 	scope.connectChannel(pll_unsync_event_f, "PLL unsync event");
+	scope.connectChannel(over_current_event_f, "Overcurrent event");
 	scope.connectChannel(grid_angle, "angle");
 	
 	scope.set_trigger(&mytrigger);
@@ -247,7 +249,8 @@ u_int16_t scope_acquire() {
 	duty_a = duty_abc.a;
 	duty_b = duty_abc.b;
 	duty_c = duty_abc.c;
-	pll_unsync_event_f = pll_unsync_event ? 10.0 : 0;
+	pll_unsync_event_f = pll_unsync_event ? 5.0 : 0.0;
+	over_current_event_f = over_current_event ? 5.0 : 0.0;
 	return scope.acquire();
 }
 
@@ -255,8 +258,9 @@ u_int16_t scope_acquire() {
 bool mytrigger()
 {	
 	//return inside_control_task;
-	return pll_unsync_event;
-	//return (control_state == POWER_ST);
+	//return pll_unsync_event;
+	// return over_current_event;
+	return (control_state == POWER_ST);
 	//return true;
 	//return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
@@ -447,13 +451,13 @@ void setup_control() {
 /*Inverter current control: computes Vi_dq and Vi_abc*/
 inline void control_current() {
 	// Set point saturation
+	if (Id_ref_request > Id_MAX) {
+		Id_ref_request = Id_MAX;
+	}
+	if (Id_ref_request < -Id_MAX) {
+		Id_ref_request = -Id_MAX;
+	}
 	Idq_ref.d = Id_ref_request;
-	if (Idq_ref.q > Id_MAX) {
-		Idq_ref.q = Id_MAX;
-	}
-	if (Idq_ref.q < -Id_MAX) {
-		Idq_ref.q = -Id_MAX;
-	}
 	Idq_ref.q = 0.0F;
 
 	// DQ PI control, with grid voltage feed forward:

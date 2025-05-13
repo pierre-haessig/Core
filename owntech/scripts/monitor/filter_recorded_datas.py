@@ -127,7 +127,7 @@ class RecordedDatas(DeviceMonitorFilterBase):
                 self.f.write("{}\n".format(line[1:]))
             else:
                 try:
-                    nombre = struct.unpack('>f', bytes.fromhex(line))[0]
+                    nombre = struct.unpack('>f', bytes.fromhex(line))[0] # unpack big-endian (>) float32 (f)
                     self.f.write("{}\n".format(nombre))
                 except:
                     nombre = 0.0
