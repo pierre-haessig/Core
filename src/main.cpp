@@ -171,7 +171,7 @@ static bool pwm_enable; // power legs status
 /**************************** SCOPE *******************************/
 /*Scope declaration*/
 const uint16_t SCOPE_SIZE = 256;
-ScopeMimicry scope(SCOPE_SIZE, 18);
+ScopeMimicry scope(SCOPE_SIZE, 19);
 static bool dump_scope_req;
 /*Scope decimation (sampling rate reduction from the base 10 kHz control loop frequency)
 - decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
@@ -192,12 +192,12 @@ static float32_t pll_unsync_event_f;
 static float32_t over_current_event_f;
 
 bool mytrigger();
-/* Scope channels and trigger configuration, with 4+6 + 4+0+4 = 18 ch */
+/* Scope channels and trigger configuration, with 5+6 + 4+0+4 = 19 ch */
 void setup_scope() {
-	// Grid voltages, with dq transforms (5 ch) -> 4
+	// Grid voltages, with dq transforms (5 ch) -> 5
 	scope.connectChannel(V1_low_value, "V1_low");
 	scope.connectChannel(V2_low_value, "V2_low");
-	// scope.connectChannel(V3_low_value, "V3_low");
+	scope.connectChannel(V3_low_value, "V3_low");
 	// scope.connectChannel(Vg_alpha, "TVg_alpha");
 	// scope.connectChannel(Vg_beta, "TVg_beta");
 	scope.connectChannel(Vg_d, "TVg_d");
@@ -260,8 +260,8 @@ bool mytrigger()
 	//return inside_control_task;
 	//return pll_unsync_event;
 	// return over_current_event;
-	return (control_state == POWER_ST);
-	//return true;
+	//return (control_state == POWER_ST);
+	return true;
 	//return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
 
@@ -332,6 +332,7 @@ inline void run_grid_PLL() {
 			// PLL sync state update
 			if (pll_sync_counter >= PLL_UNSYNC_COUNTER_TARGET) {
 				pll_synced = false;
+				pll_unsync_event = true; // raise PLL unsync event flag
 				pll_sync_counter = 0; // reset counter
 			}
 		}
@@ -376,9 +377,9 @@ inline void retrieve_analog_measurements()
 	meas_data = shield.sensors.getLatestValue(V1_LOW);
 	if (meas_data != NO_VALUE) {
 		V1_low_value = meas_data;
-		if (V1_low_value > 1000.){
-			V1_low_value = 0.; //broken measurement
-		}
+		// if (V1_low_value > 1000.){
+		// 	V1_low_value = 0.; //broken measurement
+		// }
 	}
 
 	meas_data = shield.sensors.getLatestValue(V2_LOW);
@@ -392,7 +393,7 @@ inline void retrieve_analog_measurements()
 	}
 
 	// Emulation of V1_low (broken measurement) assuming V1+V2+V3=0 (which is wrong: there is an offset + 3rd harmonics)
-	V1_low_value = -V2_low_value -V3_low_value;
+	//V1_low_value = -V2_low_value -V3_low_value;
 
 	// Smooth Vhigh
 	V_high_filtered = vHigh_filter.calculateWithReturn(V_high);
@@ -710,10 +711,9 @@ void control_task() {
 	// Raise memorized flags on error generating events:
 	if (over_current) {over_current_event = true;}
 	if (V_high_filtered < V_HIGH_MIN) {V_dc_low_event = true;}
-	if (!pll_synced) {pll_unsync_event = true;}
 
 	// State change logic
-	power_ok =  (V_high_filtered >= V_HIGH_MIN) && pll_synced && !over_current;
+	power_ok =  (V_high_filtered >= V_HIGH_MIN) && (pll_synced || !pll_on) && !over_current; // dangerous change: allow connection of PLL is off
 	switch (control_state) {
 		case IDLE_ST:
 			if ((request_mode == POWER_REQ) && power_ok) {
