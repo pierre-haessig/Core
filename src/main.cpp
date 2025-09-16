@@ -50,7 +50,7 @@ void application_task();
 static const float32_t AC_CURRENT_LIMIT = 3.0;
 static const float32_t DC_CURRENT_LIMIT = 3.0;
 static const float32_t V_HIGH_MIN = 5.0;       // to start the POWER
-static const float32_t V_DC = 50; // DC voltage supplied, assumed, V
+static const float32_t V_DC = 30; // DC voltage supplied, assumed, V
 
 /* Control task period */
 static const float32_t Ts = 100.e-6F;
@@ -69,10 +69,10 @@ static uint32_t pll_sync_counter;
 // PLL state 
 const uint32_t  PLL_SYNC_COUNTER_TARGET = 100; // count 10 ms at Ts=0.1ms
 const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 10; // count 1 ms
-const float32_t PLL_VQ_SYNC_TOLERANCE = 1.0;// V, larger tolerance due to voltage noise
-const float32_t PLL_DELTAW_SYNC_TOLERANCE = 50;// deviation tolerance from w0, rad/s
+const float32_t PLL_VQ_SYNC_TOLERANCE = 10;// V, large VQ tolerance due to clipped voltages
+const float32_t PLL_DELTAW_SYNC_TOLERANCE = 30;// deviation tolerance from w0, rad/s
 // PLL PI filter and parameters
-const float32_t grid_Vpk = 4.0F; // V. Note: grid voltage measurement gain=4/15
+const float32_t grid_Vpk = 20.0F; // V.
 const float32_t rise_time = 3.0F * 2.0F * PI / grid_w0; // slower PLL: rise time 1->3 periods
 const float32_t wn = 3.0F / rise_time;
 const float32_t xsi = 0.7F;
@@ -293,8 +293,8 @@ void setup_PLL() {
     pi_pll_params.N = 1;
     pi_pll_params.Ti = Kp_pll / Ki_pll;
     pi_pll_params.Kp = Kp_pll;
-    pi_pll_params.lower_bound = -1.0F * grid_w0;
-    pi_pll_params.upper_bound = 1.0F * grid_w0;
+    pi_pll_params.lower_bound = -0.2F * grid_w0;
+    pi_pll_params.upper_bound = 0.2F * grid_w0;
     pi_pll.init(pi_pll_params);
 
 	pi_pll.reset(0.0);
@@ -428,6 +428,7 @@ inline void process_3ph_measurements() {
 inline bool overcurrent_monitor() {
 	if (I1_low_value > AC_CURRENT_LIMIT || I1_low_value < -AC_CURRENT_LIMIT ||
 	    I2_low_value > AC_CURRENT_LIMIT || I2_low_value < -AC_CURRENT_LIMIT ||
+		// TODO: add I3_low_value
 	    I_high > DC_CURRENT_LIMIT) {
 		error_counter++;
 	}
@@ -654,7 +655,7 @@ void user_interface_task()
 
 /* Applicatino utputs: status logs, scope dump and LED*/
 void application_task() {
-	printk("Req%d St%d POK%d Sco%d|", request_mode, control_state, power_ok, scope_acquire_status);
+	printk("Req%d St%d POK%d OC%d Sco%d|", request_mode, control_state, power_ok, over_current, scope_acquire_status);
 	// error cause events:
 	if (over_current_event || V_dc_low_event || pll_unsync_event) {
 		printk("Err:");
@@ -713,7 +714,7 @@ void control_task() {
 	if (V_high_filtered < V_HIGH_MIN) {V_dc_low_event = true;}
 
 	// State change logic
-	power_ok =  (V_high_filtered >= V_HIGH_MIN) && (pll_synced || !pll_on) && !over_current; // dangerous change: allow connection of PLL is off
+	power_ok =  (V_high_filtered >= V_HIGH_MIN) && pll_synced && !over_current;
 	switch (control_state) {
 		case IDLE_ST:
 			if ((request_mode == POWER_REQ) && power_ok) {
