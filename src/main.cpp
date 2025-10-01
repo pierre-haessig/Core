@@ -72,7 +72,7 @@ const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 10; // count 1 ms
 const float32_t PLL_VQ_SYNC_TOLERANCE = 10;// V, large VQ tolerance due to clipped voltages
 const float32_t PLL_DELTAW_SYNC_TOLERANCE = 30;// deviation tolerance from w0, rad/s
 // PLL PI filter and parameters
-const float32_t grid_Vpk = 20.0F; // V.
+const float32_t grid_Vpk = 21.5F; // V (15.2 Vrms)
 const float32_t rise_time = 3.0F * 2.0F * PI / grid_w0; // slower PLL: rise time 1->3 periods
 const float32_t wn = 3.0F / rise_time;
 const float32_t xsi = 0.7F;
@@ -109,16 +109,21 @@ static three_phase_t duty_abc;
 static dqo_t Idq_ref;
 static float32_t Id_ref_request; // requested Id_ref
 const float32_t Id_step1 = 0.1; // Current step (A), fine
-const float32_t Id_step2 = 0.5; // Current step (V), coarse
+const float32_t Id_step2 = 1.0; // Current step (V), coarse
 const float32_t Id_MAX = 2.0; // Max Id current, to saturate Id_ref  (A)
-const float32_t Vg_ff = 15.0F; // Feedforward grid voltage amplitude (V). Would be = grid_Vpk if not the measurement gain
 
 /*Current control: Skogestad-IMC tuning assuming that the current transfer is dominated by 1/L.s*/
-const float32_t Tc_current = 5e-3; // closed loop time constant, s
+const float32_t Tc_current = 20e-3; // closed loop time constant, s
 const float32_t Lfilter = 630e-6; // H
+//const float32_t Rload = 10; // Ohms, for RL load current control
 const float32_t kp_current = Lfilter/Tc_current;
-const float32_t Ti_current = 4*Tc_current;
+const float32_t Ti_current = 4*Tc_current; // for L filter connected to grid
+//const float32_t Ti_current = Lfilter/Rload; // for RL load, assuming  L/R < 4*Tc_current
 static Pid pi_current_d, pi_current_q;
+/* Feedforward inverter voltage (d channel): */
+const float32_t Vg_ff = grid_Vpk; // Feedforward grid voltage amplitude (V).
+// const float32_t Vg_ff = 0.0; // Feedforward grid voltage amplitude: none when islanded R load
+
 
 /*V_high filter (5ms lowpass)*/
 static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
@@ -171,7 +176,7 @@ static bool pwm_enable; // power legs status
 /**************************** SCOPE *******************************/
 /*Scope declaration*/
 const uint16_t SCOPE_SIZE = 256;
-ScopeMimicry scope(SCOPE_SIZE, 19);
+ScopeMimicry scope(SCOPE_SIZE, 21);
 static bool dump_scope_req;
 /*Scope decimation (sampling rate reduction from the base 10 kHz control loop frequency)
 - decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
@@ -187,12 +192,13 @@ static float32_t Id_meas, Iq_meas;
 static float32_t Id_ref_actual;
 static float32_t Vg_d, Vg_q;
 static float32_t Vi_a, Vi_b, Vi_c;
+static float32_t Vi_d, Vi_q;
 static float32_t duty_a, duty_b, duty_c;
 static float32_t pll_unsync_event_f;
 static float32_t over_current_event_f;
 
 bool mytrigger();
-/* Scope channels and trigger configuration, with 5+6 + 4+0+4 = 19 ch */
+/* Scope channels and trigger configuration, with 5+6 + 6+0+4 = 21 ch */
 void setup_scope() {
 	// Grid voltages, with dq transforms (5 ch) -> 5
 	scope.connectChannel(V1_low_value, "V1_low");
@@ -211,13 +217,15 @@ void setup_scope() {
 	scope.connectChannel(Iq_meas, "TIq");
 	scope.connectChannel(Id_ref_actual, "TId_ref");
 
-	// Inverter (expected) voltage and duty cycles (6 ch) -> 4
+	// Inverter (expected) voltage and duty cycles (6 ch + 2 dq) -> 6
 	scope.connectChannel(Vi_a, "Vi_a");
 	scope.connectChannel(Vi_b, "Vi_b");
 	//scope.connectChannel(Vi_c, "Vi_c");
 	scope.connectChannel(duty_a, "duty_a");
 	scope.connectChannel(duty_b, "duty_b");
 	//scope.connectChannel(duty_c, "duty_c");
+	scope.connectChannel(Vi_d, "TVi_d");
+	scope.connectChannel(Vi_q, "TVi_q");
 
 	// DC V and I (2 ch) -> 0
 	//scope.connectChannel(V_high_filtered, "V_high_f");
@@ -246,6 +254,8 @@ u_int16_t scope_acquire() {
 	Vi_a = Vi_abc.a;
 	Vi_b = Vi_abc.b;
 	Vi_c = Vi_abc.c;
+	Vi_d = Vi_dq.d;
+	Vi_q = Vi_dq.q;
 	duty_a = duty_abc.a;
 	duty_b = duty_abc.b;
 	duty_c = duty_abc.c;
@@ -260,8 +270,9 @@ bool mytrigger()
 	//return inside_control_task;
 	//return pll_unsync_event;
 	// return over_current_event;
-	//return (control_state == POWER_ST);
+	// return (control_state == POWER_ST);
 	return true;
+	//return Id_ref_request >= 1.0;
 	//return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
 
@@ -442,8 +453,8 @@ inline bool overcurrent_monitor() {
 
 /* Setup current control */
 void setup_control() {
-	pi_current_d = controlLibFactory.pid(Ts, kp_current, Ti_current, 0.0, 0.0, V_DC-Vg_ff, -V_DC-Vg_ff);
-	pi_current_q = controlLibFactory.pid(Ts, kp_current, Ti_current, 0.0, 0.0, V_DC, -V_DC);
+	pi_current_d = controlLibFactory.pid(Ts, kp_current, Ti_current, 0.0, 0.0, -V_DC-Vg_ff, V_DC-Vg_ff);
+	pi_current_q = controlLibFactory.pid(Ts, kp_current, Ti_current, 0.0, 0.0, -V_DC, V_DC);
 
 	Idq_ref.d = 0.0F;
 	Idq_ref.q = 0.0F;
@@ -463,6 +474,8 @@ inline void control_current() {
 	Idq_ref.q = 0.0F;
 
 	// DQ PI control, with grid voltage feed forward:
+	// Replaced with open loop formula: Vi_d = 10*Iref !!!!!
+	// Vi_dq.d = Idq_ref.d * 10;//pi_current_d.calculateWithReturn(Idq_ref.d, Idq.d) + Vg_ff;
 	Vi_dq.d = pi_current_d.calculateWithReturn(Idq_ref.d, Idq.d) + Vg_ff;
 	Vi_dq.q = pi_current_q.calculateWithReturn(Idq_ref.q, Idq.q);
 	Vi_dq.o = 0.0F;

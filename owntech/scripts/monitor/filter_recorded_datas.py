@@ -201,22 +201,26 @@ class RecordedDatas(DeviceMonitorFilterBase):
         if "k_acquire" in df:
             del df["k_acquire"]
         for s in df:
-            if s.startswith("Vi"):
+            if s.startswith("Vi"): # inverter voltages
                 axs[1].step(tics, df[s], label=s)
-            elif s.startswith("V"):
+            elif s.startswith("TVi"): # Transformed inverter voltages
+                axs[1].step(tics, df[s], label=s[1:]) # remove leading "T" from label)
+            elif s.startswith("V"): # e.g. grid voltage
                 axs[0].step(tics, df[s], label=s)
+            elif s.startswith("TVg"): # Transformed grid voltages
+                axs[0].step(tics, df[s], label=s[1:]) # remove leading "T" from label)
             elif s.startswith("duty"):
                 axs[2].step(tics, df[s], label=s)
-            elif s.startswith("T"): # transformed voltages
+            elif s.startswith("T"): # transformed currents (measurement & set points)
                 axs[3].step(tics, df[s], label=s[1:]) # remove leading "T" from label
-            elif s.startswith("I"):
+            elif s.startswith("I"): # current measurement
                 axs[4].step(tics, df[s], label=s)
-            elif s.startswith("w"):
+            elif s.startswith("w"): # grid frequency (PLL)
                 axs[5].step(tics, df[s], label=s)
-            else:
+            else: # angle, events..
                 # manual filter values which are outliers
-                isna = df[s] > 10  # scope issue where the angle gets frequency value!!
-                df.loc[isna, s] = pd.NA
+                #isna = df[s] > 10  # scope issue where the angle gets frequency value!!
+                #df.loc[isna, s] = pd.NA
                 axs[6].step(tics, df[s], label=s)
         for ax in axs:
             ax.legend(ncols=2)
