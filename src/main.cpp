@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2021-2024 LAAS-CNRS
+ * Copyright (c) 2021-2025 LAAS-CNRS, 2025 CentraleSupélec
  *
  *   This program is free software: you can redistribute it and/or modify
  *   it under the terms of the GNU Lesser General Public License as published by
@@ -22,20 +22,22 @@
  * https://github.com/owntech-foundation/examples/blob/v1.0.0-rc/OWNVERTER/FOC_hall_sensor/main.cpp
  * https://github.com/luizvilla/Core/tree/Hackathon_1_Toulouse/src
  * 
- * @author Pierre Haessig  Jan-Feb 2025
+ * @author Pierre Haessig
  * @author Régis Ruelland <regis.ruelland@laas.fr>
  * @author Jean Alinei <jean.alinei@laas.fr>
  */
 //--------------OWNTECH APIs----------------------------------
 // #include "DataAPI.h"
 #include "ScopeMimicry.h"
+#include "TaskAPI.h"
+#include "ShieldAPI.h"
 #include "SpinAPI.h"
 #include "TaskAPI.h"
 #include "ShieldAPI.h"
-//#include "arm_math_types.h"
+
 #include "control_factory.h"
 #include "transform.h"
-//#include "trigo.h"
+
 #include "zephyr/console/console.h"
 
 //--------------SETUP FUNCTIONS DECLARATION-------------------
@@ -65,7 +67,7 @@ static bool freq_ok; // frequency deviation around nominal low enough
 const float32_t grid_w0 = 50.0F * 2.0F*PI;
 // PLL state
 static float32_t grid_w, grid_deltaw, grid_angle;
-static uint32_t pll_sync_counter;
+static uint32_t pll_sync_counter; // PLL sync and unsync counter
 // PLL state 
 const uint32_t  PLL_SYNC_COUNTER_TARGET = 100; // count 10 ms at Ts=0.1ms
 const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 10; // count 1 ms
@@ -112,13 +114,19 @@ const float32_t Id_step1 = 0.1; // Current step (A), fine
 const float32_t Id_step2 = 1.0; // Current step (V), coarse
 const float32_t Id_MAX = 2.0; // Max Id current, to saturate Id_ref  (A)
 
-/*Current control: Skogestad-IMC tuning assuming that the current transfer is dominated by 1/L.s*/
+/**************** Current control *******************
+ * PI controled tuned with Skogestad-IMC tuning rules,
+ * assuming that the inverter voltage -> grid current transfer H(s) is
+ * H(s) ~ 1/(Lfilter*s + Rgrid), with L/R "small"
+ */
 const float32_t Tc_current = 20e-3; // closed loop time constant, s
 const float32_t Lfilter = 630e-6; // H
-//const float32_t Rload = 10; // Ohms, for RL load current control
+// const float32_t Rload = 10; // Ohms, for RL load current control
+const float32_t Rgrid = 1; // Ohms, grid series resistance
 const float32_t kp_current = Lfilter/Tc_current;
-const float32_t Ti_current = 4*Tc_current; // for L filter connected to grid
-//const float32_t Ti_current = Lfilter/Rload; // for RL load, assuming  L/R < 4*Tc_current
+// const float32_t Ti_current = 4*Tc_current; // for L filter connected to grid, neglecting grid resistance
+const float32_t Ti_current = Lfilter/Rgrid; // for L filter connected to resistive grid, assuming  L/R < 4*Tc_current
+// const float32_t Ti_current = Lfilter/Rload; // for RL load, assuming  L/R < 4*Tc_current
 static Pid pi_current_d, pi_current_q;
 /* Feedforward inverter voltage (d channel): */
 const float32_t Vg_ff = grid_Vpk; // Feedforward grid voltage amplitude (V).
@@ -165,7 +173,8 @@ enum Control_state { // LIST OF POSSIBLE OPERATION MODES FOR THE CONVERTER
 enum Control_state control_state;
 
 // Helper mode control variables
-static uint16_t error_counter; // over current error counter
+static uint16_t over_current_counter; // over current error counter
+const uint16_t OVER_CURRENT_COUNTER_LIM = 3 ; // Number of successive over current instants before error
 static bool over_current; // over_current at an instant
 static bool over_current_event; // memory flag for over_current
 static bool V_dc_low_event; // memory flag for low V_high event
@@ -271,8 +280,8 @@ bool mytrigger()
 	//return pll_unsync_event;
 	// return over_current_event;
 	// return (control_state == POWER_ST);
-	return true;
-	//return Id_ref_request >= 1.0;
+	// return true;
+	return Id_ref_request >= 1.0;
 	//return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
 
@@ -441,9 +450,9 @@ inline bool overcurrent_monitor() {
 	    I2_low_value > AC_CURRENT_LIMIT || I2_low_value < -AC_CURRENT_LIMIT ||
 		// TODO: add I3_low_value
 	    I_high > DC_CURRENT_LIMIT) {
-		error_counter++;
+		over_current_counter++;
 	}
-	if (error_counter > 2) {
+	if (over_current_counter >= OVER_CURRENT_COUNTER_LIM) {
 		return true;
 	} else {
 		return false;
@@ -556,7 +565,7 @@ void init_variables()
 	over_current_event = false;
 	V_dc_low_event = false;
 	pll_unsync_event = false;
-	error_counter = 0;
+	over_current_counter = 0;
 	/* idle or power mode*/
 	request_mode = IDLE_REQ;
 }
@@ -627,7 +636,7 @@ void user_interface_task()
 	case 'a':
 		printk("Clearing power error flags\n");
 		// TODO: put these 4 lines in a "clear_error_flag" function
-		error_counter = 0;
+		over_current_counter = 0;
 		over_current_event = false;
 		V_dc_low_event = false;
 		pll_unsync_event = false;
@@ -683,10 +692,10 @@ void application_task() {
 		}
 		printk("|");
 	}
-	printk("PLL%d S%d %5.1f|", pll_on, pll_synced, (double)grid_w);
+	printk("PLL%d S%d %3.0f, Vgd %4.1fV|", pll_on, pll_synced, (double) grid_w, (double) Vg_dq.d);
 	printk("Id* %.2f|", (double)Id_ref_request);
 	printk("Idq %7.2f,%7.2f|", (double)Idq.d, (double)Idq.d);
-	printk("Vdc,Idc %7.2f,%7.2f", (double)V_high, (double)I_high);
+	printk("V,Idc %4.1fV, %4.1fA", (double)V_high, (double)I_high);
 	printk("\n");
 
 	if (dump_scope_req) {
@@ -744,7 +753,7 @@ void control_task() {
 		case ERROR_ST:
 			if (request_mode == IDLE_REQ) {
 				// reset error flags and counters when going to IDLE
-				error_counter = 0;
+				over_current_counter = 0;
 				over_current_event = false;
 				V_dc_low_event = false;
 				pll_unsync_event = false;

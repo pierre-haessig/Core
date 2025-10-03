@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2022-2024 LAAS-CNRS
+ * Copyright (c) 2022-present LAAS-CNRS
  *
  *   This program is free software: you can redistribute it and/or modify
  *   it under the terms of the GNU Lesser General Public License as published by
@@ -17,25 +17,26 @@
  * SPDX-License-Identifier: LGPL-2.1
  */
 
-/**
+/*
  * @date   2024
  * @author Clément Foucher <clement.foucher@laas.fr>
  * @author Ayoub Farah Hassan <ayoub.farah-hassan@laas.fr>
  */
 
 
-// Current module
-#include "scheduling_common.hpp"
+/* Current module */
+#include "scheduling_common.h"
 
-// OwnTech Power API
+/* OwnTech Power API */
 #include "timer.h"
 #include "hrtim.h"
 #include "SpinAPI.h"
 
+#ifdef CONFIG_OWNTECH_SAFETY_API
 #include "safety_internal.h"
 #include "SafetyAPI.h"
 
-/* size of stack area used by error thread */
+/* Size of stack area used by error thread */
 #define STACKSIZE 512
 #define PRIORITY 0
 
@@ -44,31 +45,34 @@ void thread_error(void *, void *, void *);
 K_THREAD_DEFINE(thread_error_id, STACKSIZE, thread_error, NULL, NULL, NULL,
 				PRIORITY, 0, 0);
 
-/////
-// Local variables and constants
+#endif
 
-// Timer device
+/**
+ *  Local variables and constants
+ */
+
+/* Timer device */
 static const struct device* timer6 = DEVICE_DT_GET(TIMER6_DEVICE);
 
-// Task status
+/* Task status */
 static task_status_t uninterruptibleTaskStatus = task_status_t::inexistent;
 
-// Interrupt source
+/* Interrupt source */
 static scheduling_interrupt_source_t interrupt_source = source_uninitialized;
 
-// For HRTIM interrupts
+/* For HRTIM interrupts */
 static task_function_t user_periodic_task = NULL;
 
-// Data dispatch
+/* Data dispatch */
 static bool do_data_dispatch = false;
 static uint32_t task_period = 0;
 
-// Safety
+/* Safety */
 static bool safety_alert = false;
 
-/////
-// Private API
+/* Private API */
 
+#ifdef CONFIG_OWNTECH_SAFETY_API
 void thread_error(void *, void *, void *)
 {
 	while (1)
@@ -98,6 +102,7 @@ void thread_error(void *, void *, void *)
 		k_msleep(200);
 	}
 }
+#endif
 
 void user_task_proxy()
 {
@@ -117,18 +122,20 @@ void user_task_proxy()
 	user_periodic_task();
 }
 
-/////
-// Public API
+/* Public API */
 
-
-void scheduling_set_uninterruptible_synchronous_task_interrupt_source(scheduling_interrupt_source_t int_source)
+void scheduling_set_uninterruptible_synchronous_task_interrupt_source(
+									scheduling_interrupt_source_t int_source)
 {
 	interrupt_source = int_source;
 }
 
-int8_t scheduling_define_uninterruptible_synchronous_task(task_function_t periodic_task, uint32_t task_period_us)
+int8_t scheduling_define_uninterruptible_synchronous_task(
+									task_function_t periodic_task,
+									uint32_t task_period_us)
 {
-	if ( (uninterruptibleTaskStatus != task_status_t::inexistent) && (uninterruptibleTaskStatus != task_status_t::suspended))
+	if ( (uninterruptibleTaskStatus != task_status_t::inexistent) &&
+		 (uninterruptibleTaskStatus != task_status_t::suspended))
 		return -1;
 
 	if (periodic_task == NULL)
@@ -142,7 +149,7 @@ int8_t scheduling_define_uninterruptible_synchronous_task(task_function_t period
 		task_period = task_period_us;
 		user_periodic_task = periodic_task;
 
-		// Everything OK, go on with timer configuration
+		/* Everything OK, go on with timer configuration */
 		struct timer_config_t timer_cfg = {0};
 		timer_cfg.timer_enable_irq       = 1;
 		timer_cfg.timer_irq_callback     = user_task_proxy;
@@ -182,9 +189,11 @@ int8_t scheduling_define_uninterruptible_synchronous_task(task_function_t period
 	return -1;
 }
 
-void scheduling_start_uninterruptible_synchronous_task(bool manage_data_acquisition)
+void scheduling_start_uninterruptible_synchronous_task(
+									bool manage_data_acquisition)
 {
-	if ( (uninterruptibleTaskStatus != task_status_t::defined) && (uninterruptibleTaskStatus != task_status_t::suspended) )
+	if ( (uninterruptibleTaskStatus != task_status_t::defined) &&
+		 (uninterruptibleTaskStatus != task_status_t::suspended) )
 		return;
 
 	if (interrupt_source == scheduling_interrupt_source_t::source_uninitialized)
@@ -192,11 +201,13 @@ void scheduling_start_uninterruptible_synchronous_task(bool manage_data_acquisit
 
 	if ( (manage_data_acquisition == true) && (spin.data.started() == false) )
 	{
-		// If Data Acquisition has not been started yet,
-		// then Scheduling will be in charge of data dispatch
+		/**
+		 * If Data Acquisition has not been started yet,
+		 * then Scheduling will be in charge of data dispatch
+		 */
 		do_data_dispatch = true;
 
-		// Configure Data Acquisition module
+		/* Configure Data Acquisition module */
 		spin.data.setDispatchMethod(DispatchMethod_t::externally_triggered);
 
 		uint32_t repetition;
@@ -204,7 +215,7 @@ void scheduling_start_uninterruptible_synchronous_task(bool manage_data_acquisit
 		{
 			repetition = hrtim_PeriodicEvent_GetRep(MSTR);
 		}
-		else // (interrupt_source == scheduling_interrupt_source_t::source_tim6)
+		else /* (interrupt_source == scheduling_interrupt_source_t::source_tim6) */
 		{
 			uint32_t hrtim_period_us = hrtim_period_Master_get_us();
 			if (hrtim_period_us == 0)
@@ -216,7 +227,7 @@ void scheduling_start_uninterruptible_synchronous_task(bool manage_data_acquisit
 		}
 		spin.data.setRepetitionsBetweenDispatches(repetition);
 
-		// Then start it
+		/* Then start it */
 		spin.data.start();
 	}
 

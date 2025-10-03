@@ -1,5 +1,5 @@
 /*
- * Copyright (c) 2024 LAAS-CNRS
+ * Copyright (c) 2024-present LAAS-CNRS
  *
  *   This program is free software: you can redistribute it and/or modify
  *   it under the terms of the GNU Lesser General Public License as published by
@@ -17,14 +17,14 @@
  * SPDX-License-Identifier: LGPL-2.1
  */
 
-/**
+/*
  * @date   2024
  *
  * @author Jean Alinei <jean.alinei@owntech.org>
  */
 
 
-// Current class header
+/* Current class header */
 #include "SpinAPI.h"
 
 
@@ -38,6 +38,8 @@ LedHAL SpinAPI::led;
 
 DacHAL SpinAPI::dac;
 
+DataAPI SpinAPI::data;
+
 CompHAL SpinAPI::comp;
 
 PwmHAL SpinAPI::pwm;
@@ -47,7 +49,3 @@ UartHAL SpinAPI::uart;
 #endif
 
 TimerHAL SpinAPI::timer;
-
-#ifdef CONFIG_OWNTECH_DATA_API
-DataAPI SpinAPI::data;
-#endif
