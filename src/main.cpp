@@ -21,7 +21,7 @@
  * @brief  OwnVerter in Grid Following current control, derived from FOC Control example + Single-phase inverter from Toulouse Hackathon
  * https://github.com/owntech-foundation/examples/blob/v1.0.0-rc/OWNVERTER/FOC_hall_sensor/main.cpp
  * https://github.com/luizvilla/Core/tree/Hackathon_1_Toulouse/src
- * 
+ *
  * @author Pierre Haessig
  * @author Régis Ruelland <regis.ruelland@laas.fr>
  * @author Jean Alinei <jean.alinei@laas.fr>
@@ -68,7 +68,7 @@ const float32_t grid_w0 = 50.0F * 2.0F*PI;
 // PLL state
 static float32_t grid_w, grid_deltaw, grid_angle;
 static uint32_t pll_sync_counter; // PLL sync and unsync counter
-// PLL state 
+// PLL state
 const uint32_t  PLL_SYNC_COUNTER_TARGET = 100; // count 10 ms at Ts=0.1ms
 const uint32_t  PLL_UNSYNC_COUNTER_TARGET = 10; // count 1 ms
 const float32_t PLL_VQ_SYNC_TOLERANCE = 10;// V, large VQ tolerance due to clipped voltages
@@ -81,7 +81,7 @@ const float32_t xsi = 0.7F;
 const float32_t Kp_pll = 2 * wn * xsi / grid_Vpk;
 const float32_t Ki_pll = (wn * wn) / grid_Vpk;
 static Pid pi_pll;
-static PidParams pi_pll_params; 
+static PidParams pi_pll_params;
 
 /* LEG meas */
 static float32_t meas_data;
@@ -106,6 +106,10 @@ static dqo_t Vg_dq;
 static three_phase_t Vi_abc;
 static dqo_t Vi_dq;
 static three_phase_t duty_abc;
+/* Harmonic voltage injection */
+static three_phase_t Vi5_abc, Vi7_abc;
+static dqo_t Vi5_dq, Vi7_dq;
+
 
 /* Inverter current measurement and set point*/
 static dqo_t Idq_ref;
@@ -119,7 +123,7 @@ const float32_t Id_MAX = 2.0; // Max Id current, to saturate Id_ref  (A)
  * assuming that the inverter voltage -> grid current transfer H(s) is
  * H(s) ~ 1/(Lfilter*s + Rgrid), with L/R "small"
  */
-const float32_t Tc_current = 20e-3; // closed loop time constant, s
+const float32_t Tc_current = 10e-3; // closed loop time constant, s
 const float32_t Lfilter = 630e-6; // H
 // const float32_t Rload = 10; // Ohms, for RL load current control
 const float32_t Rgrid = 1; // Ohms, grid series resistance
@@ -133,7 +137,7 @@ const float32_t Vg_ff = grid_Vpk; // Feedforward grid voltage amplitude (V).
 // const float32_t Vg_ff = 0.0; // Feedforward grid voltage amplitude: none when islanded R load
 
 
-/*V_high filter (5ms lowpass)*/
+/* V_high filter (5ms lowpass)*/
 static LowPassFirstOrderFilter vHigh_filter = controlLibFactory.lowpassfilter(Ts, 5.0e-3F);
 static float32_t V_high_filtered;
 static float32_t inverse_Vhigh;
@@ -188,11 +192,11 @@ const uint16_t SCOPE_SIZE = 256;
 ScopeMimicry scope(SCOPE_SIZE, 21);
 static bool dump_scope_req;
 /*Scope decimation (sampling rate reduction from the base 10 kHz control loop frequency)
-- decimation = 2 -> 0.2 ms sampling -> 102 ms capture (5 periods)
-- decimation = 10 -> 1ms sampling -> 512 ms capture (25 periods)
+- decimation = 2 -> 0.2 ms sampling -> 51 ms capture (2.5 periods)
+- decimation = 4 -> 0.4 ms sampling -> 102 ms capture (5 periods)
 */
-const static uint32_t scope_decimation = 2; 
-const float32_t SCOPE_PRETRIG = 0.2; // record 20% data before trigger
+const static uint32_t scope_decimation = 1;
+const float32_t SCOPE_PRETRIG = 0.8; // record 80% data before trigger
 static uint16_t scope_acquire_status; // return status of scope.acquire(): 0 before trig, 1 after trig, 2 when acq is finished
 
 /* extra static variables needed for scopemimicry. TODO: is it needed?! */
@@ -239,13 +243,13 @@ void setup_scope() {
 	// DC V and I (2 ch) -> 0
 	//scope.connectChannel(V_high_filtered, "V_high_f");
     //scope.connectChannel(I_high, "I_high_value");
-	
+
 	// Frequency, status and angle of PLL + OC event (4 ch)
 	scope.connectChannel(grid_w, "w");
 	scope.connectChannel(pll_unsync_event_f, "PLL unsync event");
 	scope.connectChannel(over_current_event_f, "Overcurrent event");
 	scope.connectChannel(grid_angle, "angle");
-	
+
 	scope.set_trigger(&mytrigger);
 	scope.set_pretrig_ratio(SCOPE_PRETRIG);
 	scope.start();
@@ -275,13 +279,13 @@ u_int16_t scope_acquire() {
 
 /* Scope trigger: at pwm_enable=true */
 bool mytrigger()
-{	
+{
 	//return inside_control_task;
 	//return pll_unsync_event;
-	// return over_current_event;
+	return over_current_event;
 	// return (control_state == POWER_ST);
 	// return true;
-	return Id_ref_request >= 1.0;
+	//return Id_ref_request >= 1.0;
 	//return (counter_time_f > 0.5F); // wait 0.5 s for the DC offset to dissipate
 }
 
@@ -451,6 +455,8 @@ inline bool overcurrent_monitor() {
 		// TODO: add I3_low_value
 	    I_high > DC_CURRENT_LIMIT) {
 		over_current_counter++;
+	} else {
+		over_current_counter = 0;
 	}
 	if (over_current_counter >= OVER_CURRENT_COUNTER_LIM) {
 		return true;
@@ -490,6 +496,24 @@ inline void control_current() {
 	Vi_dq.o = 0.0F;
 	// back to three-phase:
 	Vi_abc = Transform::to_threephase(Vi_dq, grid_angle);
+
+	// Harmonics feed foward injection
+	// Vi5_dq.d = -0.337*Id_ref_request;
+	// Vi5_dq.q = -0.241*Id_ref_request;
+	// Vi5_dq.d = -0.288*Id_ref_request;
+	// Vi5_dq.q =  0.053*Id_ref_request;
+
+	// Vi5_abc = Transform::to_threephase(Vi5_dq, -5*grid_angle);
+	// Vi_abc.a += Vi5_abc.a;
+	// Vi_abc.b += Vi5_abc.b;
+	// Vi_abc.c += Vi5_abc.c;
+
+	// Vi7_dq.d = -0.117*Id_ref_request;
+	// Vi7_dq.q =  0.001*Id_ref_request;
+	// Vi7_abc = Transform::to_threephase(Vi7_dq, 7*grid_angle);
+	// Vi_abc.a += Vi7_abc.a;
+	// Vi_abc.b += Vi7_abc.b;
+	// Vi_abc.c += Vi7_abc.c;
 }
 
 /* Convert Vi_abc voltages (assumed in [-Vdc/2,+Vdc/2]) to duty cycles, including saturations*/
@@ -508,16 +532,16 @@ inline float32_t voltage_to_duty(float32_t Vleg, float32_t inverse_Vhigh)
 	}
 }
 
-/* Compute duty_abc from Vi_abc and V_high_filtered*/
+/* Compute duty_abc from Vi_abc and V_high_filtered */
 inline void compute_duties()
-{	
+{
 	if (V_high_filtered > V_HIGH_MIN ) {
 		inverse_Vhigh = 1.0F / V_high_filtered;
 	}
 	else {
 		inverse_Vhigh = 1.0F / V_HIGH_MIN;
 	}
-	
+
 	duty_abc.a = voltage_to_duty(Vi_abc.a, inverse_Vhigh);
 	duty_abc.b = voltage_to_duty(Vi_abc.b, inverse_Vhigh);
 	duty_abc.c = voltage_to_duty(Vi_abc.c, inverse_Vhigh);
@@ -550,7 +574,7 @@ inline void stop_pwm_and_reset_states_ifnot()
 
 
 void init_variables()
-{	
+{
 	/*Note: many variables missing from this initialization!*/
 	/* to count the time */
 	counter_time = 0;
@@ -702,7 +726,7 @@ void application_task() {
 		dump_scope_datas(scope);
 		dump_scope_req = false;
 	}
-	
+
 	/*LED state logic*/
 	if (control_state == IDLE_ST)
     {
